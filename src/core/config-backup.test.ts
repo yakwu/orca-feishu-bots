@@ -13,6 +13,7 @@ import {
 import { BotManager, type SecretStore } from './bot-manager'
 import { MAX_IMPORT_BOTS, parseAndValidateConfigBackup } from './config-backup'
 import { PanelDraftStore, stripDraftSecretsForStorage } from './draft-store'
+import { parseExtraBotRoutes } from './routes'
 import { BridgeStore, STORAGE_KEYS, type KeyValueStorage } from './store'
 
 class MemoryStorage implements KeyValueStorage {
@@ -216,6 +217,67 @@ describe('Config backup export & import validation', () => {
         ),
       /webhookUrl格式无效/
     )
+    // P2 #1: Disallow '=' and leading '#' in route names and targetBot.
+    assert.throws(
+      () =>
+        parseAndValidateConfigBackup(
+          wrap({ bots: [{ ...validBot, botRoutes: [{ name: 'Foo=Bar', webhookUrl: 'https://hooks.orca.local/x' }] }] })
+        ),
+      /Bot 名称格式无效/
+    )
+    assert.throws(
+      () =>
+        parseAndValidateConfigBackup(
+          wrap({ bots: [{ ...validBot, botRoutes: [{ name: '#HiddenBot', webhookUrl: 'https://hooks.orca.local/x' }] }] })
+        ),
+      /Bot 名称格式无效/
+    )
+    assert.throws(
+      () => parseAndValidateConfigBackup(wrap({ bots: [{ ...validBot, targetBot: '#Main' }] })),
+      /targetBot 格式无效/
+    )
+    assert.throws(
+      () => parseAndValidateConfigBackup(wrap({ bots: [{ ...validBot, targetBot: 'Main=1' }] })),
+      /targetBot 格式无效/
+    )
+    assert.deepEqual(
+      parseExtraBotRoutes(
+        JSON.stringify({
+          '#CommentBot': 'https://hooks.orca.local/c',
+          'Bad=Name': 'https://hooks.orca.local/b',
+          ValidBot: 'https://hooks.orca.local/ok'
+        })
+      ),
+      [{ name: 'ValidBot', webhookUrl: 'https://hooks.orca.local/ok' }]
+    )
+    // P2 #4: Reject mismatched owner.expectedOwnerAppId.
+    assert.throws(
+      () =>
+        parseAndValidateConfigBackup(
+          wrap({
+            bots: [
+              {
+                ...validBot,
+                appId: 'cli_alpha',
+                owner: { expectedOwnerOpenId: 'ou_1', expectedOwnerAppId: 'cli_other' }
+              }
+            ]
+          })
+        ),
+      /expectedOwnerAppId.*不一致/
+    )
+    const matchedOwner = parseAndValidateConfigBackup(
+      wrap({
+        bots: [
+          {
+            ...validBot,
+            appId: 'cli_alpha',
+            owner: { expectedOwnerOpenId: 'ou_1', expectedOwnerAppId: 'cli_alpha' }
+          }
+        ]
+      })
+    )
+    assert.equal(matchedOwner.bots[0].owner?.expectedOwnerAppId, 'cli_alpha')
     assert.throws(
       () => parseAndValidateConfigBackup(wrap({ bots: [{ ...validBot, groupReplyMode: 'broadcast' }] })),
       /groupReplyMode/

@@ -495,4 +495,117 @@ describe('Feishu Bots declarative panel', () => {
     assert.deepEqual(panel.warnings, [])
     assert.deepEqual(panel.refusals, [])
   })
+
+  test('clears ownerNameDraft and copyOwnerSource when switching between bots (P2 #2)', async () => {
+    const secondBot: BridgeSnapshot['bots'][number] = {
+      ...SAMPLE_BOT,
+      id: 'bot_2',
+      name: 'Reviewer',
+      appId: 'cli_reviewer_2',
+      targetBot: 'ReviewBot',
+      ownerStatus: 'unpaired',
+      ownerPairing: {}
+    }
+    const snap = makeSnapshot({
+      bots: [SAMPLE_BOT, secondBot],
+      stats: { ...makeSnapshot().stats, connectedBots: 2, totalBots: 2 }
+    })
+    const drafts = createMockDraftHandlers()
+    const makeHost = () =>
+      mockHost({
+        requests: {
+          ...drafts.requests,
+          'bridge.getSnapshot': () => snap
+        }
+      })
+
+    panel = await mount(panelModule, { host: makeHost() })
+    // Open Owner collapsible on paired Bot 1 and type an unsaved owner name.
+    await panel.toggle({ label: 'Owner 认主' })
+    await panel.type({ label: 'Owner 称呼' }, 'TempAliasForBot1', { replace: true })
+    assert.equal(panel.valueOf({ label: 'Owner 称呼' }), 'TempAliasForBot1')
+
+    // Switch to Bot 2 -> clears owner draft scope and resets ownerNameDraft / copyOwnerSource.
+    await panel.press({ type: 'ListItem', label: 'Reviewer' })
+    assert.ok(drafts.getClearCalls().includes('owner'))
+    assert.equal(drafts.getState()?.ownerNameDraft, undefined)
+    assert.equal(drafts.getState()?.copyOwnerSource, undefined)
+
+    // Pick a copy source on Bot 2, then switch back to Bot 1 -> copyOwnerSource must also reset!
+    await panel.select({ label: '复用同租户 Owner' }, 'bot_1')
+    assert.equal(drafts.getState()?.copyOwnerSource, 'bot_1')
+    await panel.press({ type: 'ListItem', label: 'Coder' })
+    assert.equal(drafts.getState()?.copyOwnerSource, undefined)
+    assert.equal(drafts.getState()?.ownerNameDraft, undefined)
+
+    // Verify Bot 1's Owner 称呼 input is clean after switching back.
+    if (!panel.find({ label: 'Owner 称呼' })) {
+      await panel.toggle({ label: 'Owner 认主' })
+    }
+    assert.equal(panel.valueOf({ label: 'Owner 称呼' }), '')
+    assert.deepEqual(panel.errors, [])
+    assert.deepEqual(panel.warnings, [])
+    assert.deepEqual(panel.refusals, [])
+  })
+
+  test('flushes trailing dirty draft during unmount dispose while an earlier draft.save is in flight (P2 #3)', async () => {
+    const snap = makeSnapshot()
+    const holder: { state: PanelDraftState | null; releaseBlocked?: () => void; saveCount: number } = {
+      state: null,
+      saveCount: 0
+    }
+
+    const makeHost = () =>
+      mockHost({
+        requests: {
+          'bridge.getSnapshot': () => snap,
+          'draft.get': () => (holder.state ? structuredClone(holder.state) : null),
+          'draft.save': async (input) => {
+            holder.saveCount++
+            // Match worker PanelDraftStore semantics: update in-memory draft synchronously on arrival.
+            holder.state = structuredClone(input)
+            // Block the 2nd save (first typing edit) so a trailing edit arrives while syncInFlight === true.
+            if (holder.saveCount === 2) {
+              await new Promise<void>((resolve) => {
+                holder.releaseBlocked = resolve
+              })
+            }
+            return { ok: true as const }
+          },
+          'draft.clear': () => {
+            holder.state = null
+            return { ok: true as const }
+          }
+        }
+      })
+
+    panel = await mount(panelModule, { host: makeHost() })
+    await panel.press({ role: 'button', text: '手动添加' })
+    assert.equal(holder.saveCount, 1)
+
+    // First typing edit kicks off draft.save #2 and blocks in-flight (syncInFlight === true).
+    const firstTypePromise = panel.type({ label: '机器人名称' }, 'A')
+    await new Promise((r) => setTimeout(r, 10))
+    assert.equal(holder.saveCount, 2)
+
+    // Trailing keystroke arrives while save #2 is still in flight -> sets syncDirty = true without starting save #3 yet.
+    const trailingTypePromise = panel.type({ label: '机器人名称' }, 'B')
+    await new Promise((r) => setTimeout(r, 10))
+    assert.equal(holder.saveCount, 2)
+
+    // Immediate unmount (simulating user navigating away mid-typing) MUST flush trailing draft in dispose().
+    const unmountPromise = panel.unmount()
+    holder.releaseBlocked?.()
+    await Promise.all([firstTypePromise, trailingTypePromise, unmountPromise])
+
+    assert.equal(holder.saveCount, 3)
+    assert.equal(holder.state?.addDraft?.name, 'AB')
+
+    // Remount fresh panel and confirm trailing edit survived!
+    panel = await mount(panelModule, { host: makeHost() })
+    assert.equal(panel.valueOf({ label: '机器人名称' }), 'AB')
+    assert.deepEqual(panel.errors, [])
+    assert.deepEqual(panel.warnings, [])
+    assert.deepEqual(panel.refusals, [])
+  })
 })

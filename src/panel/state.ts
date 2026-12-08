@@ -261,9 +261,21 @@ export function setupPanelState(ctx: PanelContext): void {
     plugin.on('bridge.snapshot', (snap) => applySnapshot(snap)),
     {
       dispose: () => {
+        const finalPayload = syncScheduled || syncDirty ? buildCurrentDraftPayload() : null
         panelActive = false
         syncScheduled = false
         syncDirty = false
+        if (finalPayload) {
+          // Dispatch immediately before the panel bridge tears down so trailing edits are not dropped.
+          const flushPromise = plugin.request('draft.save', finalPayload).then(
+            () => undefined,
+            () => undefined
+          )
+          draftChain = draftChain.then(
+            () => flushPromise,
+            () => flushPromise
+          )
+        }
       }
     }
   )
@@ -385,14 +397,26 @@ export function clearExportedBackup(): void {
 }
 
 export function selectBot(botId: string): void {
+  const botChanged = botId !== read(selectedBotIdAtom)
   const wasEditing = Boolean(read(editingBotIdAtom))
   set(selectedBotIdAtom, botId)
   set(editingBotIdAtom, null)
   set(confirmDeleteBotIdAtom, null)
   set(noticeAtom, null)
+
+  const clears: Promise<void>[] = []
   if (wasEditing) {
     set(editDraftAtom, { ...EMPTY_EDIT_DRAFT })
-    void clearDraftScope('edit').then(() => scheduleDraftSync())
+    clears.push(clearDraftScope('edit'))
+  }
+  if (botChanged) {
+    set(ownerNameDraftAtom, '')
+    set(copyOwnerSourceAtom, '')
+    clears.push(clearDraftScope('owner'))
+  }
+
+  if (clears.length > 0) {
+    void Promise.all(clears).then(() => scheduleDraftSync())
   } else {
     scheduleDraftSync()
   }

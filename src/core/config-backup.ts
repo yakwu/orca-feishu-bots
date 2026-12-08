@@ -14,7 +14,7 @@ import {
   type OwnerPairingState
 } from '../types'
 import { parseAllowedChatIds } from './guard'
-import { parseExtraBotRoutes } from './routes'
+import { parseExtraBotRoutes, VALID_BOT_NAME_RE } from './routes'
 
 export const MAX_IMPORT_BYTES = 180_000
 export const MAX_IMPORT_BOTS = 50
@@ -25,7 +25,6 @@ const MAX_ID_LEN = 128
 const MAX_OWNER_NAME_LEN = 40
 const MAX_WEBHOOK_URL_LEN = 2048
 
-const VALID_BOT_NAME_RE = /^[^\s/:：]+$/
 const VALID_IDENTIFIER_RE = /^[^\s\x00-\x1f]{1,128}$/
 const encoder = new TextEncoder()
 
@@ -241,6 +240,9 @@ function validateOwner(raw: unknown, appId: string, prefix: string): OwnerPairin
   const expectedOwnerOpenId = validateOptionalId(raw.expectedOwnerOpenId, `${prefix}的 owner.expectedOwnerOpenId`)
   const expectedOwnerUnionId = validateOptionalId(raw.expectedOwnerUnionId, `${prefix}的 owner.expectedOwnerUnionId`)
   const expectedOwnerAppId = validateOptionalId(raw.expectedOwnerAppId, `${prefix}的 owner.expectedOwnerAppId`)
+  if (expectedOwnerAppId !== undefined && expectedOwnerAppId !== appId) {
+    throw new Error(`${prefix}的 owner.expectedOwnerAppId (${expectedOwnerAppId}) 与机器人 appId (${appId}) 不一致`)
+  }
   const pairedAt = validateOptionalTimestamp(raw.pairedAt, `${prefix}的 owner.pairedAt`)
   const expectedOwnerSetAt = validateOptionalTimestamp(raw.expectedOwnerSetAt, `${prefix}的 owner.expectedOwnerSetAt`)
 

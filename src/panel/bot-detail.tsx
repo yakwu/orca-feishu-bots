@@ -108,8 +108,18 @@ export function BotDetail(props: { bot: BotProfileSnapshot }) {
             value={draft.botRoutes}
             placeholder="留空保持不变，填写将覆盖"
             rows={2}
+            disabled={draft.clearBotRoutes}
             onChange={(v) => update(editDraftAtom, (d) => ({ ...d, botRoutes: v }))}
           />
+          {bot.routes.length > 1 ? (
+            <Checkbox
+              label="清空已保存的次要路由"
+              checked={draft.clearBotRoutes}
+              onChange={(v) =>
+                update(editDraftAtom, (d) => ({ ...d, clearBotRoutes: v, botRoutes: v ? '' : d.botRoutes }))
+              }
+            />
+          ) : null}
           <Textarea
             label="白名单群 Chat ID（逗号或换行分隔）"
             value={draft.allowedChatIds}

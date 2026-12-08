@@ -47,16 +47,25 @@ function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     const chunks: Uint8Array[] = []
     let total = 0
+    let settled = false
+    const fail = (err: Error): void => {
+      if (settled) return
+      settled = true
+      reject(err)
+    }
     req.on('data', (chunk) => {
+      if (settled) return
       total += chunk.length
       if (total > MAX_BODY_BYTES) {
-        req.destroy()
-        reject(new Error('payload_too_large'))
+        req.pause()
+        fail(new Error('payload_too_large'))
         return
       }
       chunks.push(chunk)
     })
     req.on('end', () => {
+      if (settled) return
+      settled = true
       const raw = Buffer.concat(chunks).toString('utf8').trim()
       if (!raw) {
         resolve({})
@@ -73,7 +82,7 @@ function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
         reject(new Error('invalid_json'))
       }
     })
-    req.on('error', reject)
+    req.on('error', fail)
   })
 }
 
@@ -374,7 +383,12 @@ export class LocalCallbackServer {
       body = await readJsonBody(req)
     } catch (err) {
       const code = err instanceof Error ? err.message : 'invalid_json'
-      sendJson(res, code === 'payload_too_large' ? 413 : 400, { ok: false, error: code })
+      if (code === 'payload_too_large') {
+        res.setHeader('Connection', 'close')
+        sendJson(res, 413, { ok: false, error: code })
+        return
+      }
+      sendJson(res, 400, { ok: false, error: code })
       return
     }
 

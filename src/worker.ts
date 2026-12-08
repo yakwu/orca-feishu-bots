@@ -216,27 +216,39 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
           registrationAbort = null
           const domain = openBaseForBrand(result.brand)
           let botId: string
+          let shouldConnect = false
           if (input?.botId && store.getBot(input.botId)) {
-            await manager.updateBot({
-              botId: input.botId,
-              appId: result.appId,
-              appSecret: result.appSecret,
-              domain
-            })
+            const updated = await manager.updateBot(
+              {
+                botId: input.botId,
+                appId: result.appId,
+                appSecret: result.appSecret,
+                domain
+              },
+              { deferConnect: true }
+            )
             botId = input.botId
+            shouldConnect = updated.autoConnect && settings.autoConnect
           } else {
-            const created = await manager.createBot({
-              name: input?.name?.trim() || targetBotName,
-              appId: result.appId,
-              appSecret: result.appSecret,
-              domain,
-              targetBot: targetBotName,
-              webhookUrl: input?.webhookUrl?.trim() ?? '',
-              autoConnect: true
-            })
+            const created = await manager.createBot(
+              {
+                name: input?.name?.trim() || targetBotName,
+                appId: result.appId,
+                appSecret: result.appSecret,
+                domain,
+                targetBot: targetBotName,
+                webhookUrl: input?.webhookUrl?.trim() ?? '',
+                autoConnect: true
+              },
+              { deferConnect: true }
+            )
             botId = created.id
+            shouldConnect = created.autoConnect && settings.autoConnect
           }
           await manager.prebindOwner(botId, result.appId, result.openId, input?.copyOwnerFromBotId)
+          if (shouldConnect) {
+            await manager.connectBot(botId)
+          }
           registrationState = {
             state: 'succeeded',
             brand: result.brand,

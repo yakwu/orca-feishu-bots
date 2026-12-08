@@ -92,7 +92,7 @@ describe('pbbp2 frame codec & fragment reassembly', () => {
       payload,
       logIdNew: 'log_abc'
     }
-    const wire = marshalPbbp2Frame(original)
+    const wire: Uint8Array<ArrayBuffer> = marshalPbbp2Frame(original)
     const decoded = unmarshalPbbp2Frame(wire)
     assert.ok(decoded)
     assert.equal(decoded.seqId, original.seqId)

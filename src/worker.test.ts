@@ -8,14 +8,18 @@ class StubFeishuClient implements FeishuClient {
   private status: BotConnectionSnapshot
   private onStatus?: FeishuStatusHandler
 
-  constructor(botOpenId = 'ou_stub_bot') {
+  private readonly onStart?: (onMessage: FeishuMessageHandler) => Promise<void> | void
+
+  constructor(botOpenId = 'ou_stub_bot', onStart?: (onMessage: FeishuMessageHandler) => Promise<void> | void) {
     this.status = { state: 'offline', since: 0, botOpenId, botInfoStatus: 'ok', botInfoRetryCount: 0 }
+    this.onStart = onStart
   }
 
-  async start(_onMessage: FeishuMessageHandler, onStatus?: FeishuStatusHandler): Promise<void> {
+  async start(onMessage: FeishuMessageHandler, onStatus?: FeishuStatusHandler): Promise<void> {
     this.onStatus = onStatus
     this.status = { ...this.status, state: 'connected', since: Date.now() }
     this.onStatus?.(this.getStatus())
+    await this.onStart?.(onMessage)
   }
 
   async stop(): Promise<void> {
@@ -185,6 +189,78 @@ describe('worker activation, RPCs, commands, and registration', () => {
     assert.equal(finalSnap.bots[0].ownerStatus, 'awaiting_first_dm')
     assert.equal(finalSnap.bots[0].connection.state, 'connected')
     assert.ok(!JSON.stringify(finalSnap).includes('sec_oneclick_xyz'))
+    assert.deepEqual(worker.refusals, [])
+  })
+
+  test('prebinds owner BEFORE connecting WS during one-click registration so immediate first DM pairs without race', async () => {
+    let poll = 0
+    const regClient = new AppRegistrationClient({
+      sleep: async () => undefined,
+      fetchImpl: (async () => {
+        poll++
+        if (poll === 1) {
+          return new Response(
+            JSON.stringify({
+              device_code: 'dev_race',
+              user_code: 'RACE1',
+              verification_uri_complete: 'https://open.feishu.cn/page/launcher?user_code=RACE1',
+              expire_in: 300,
+              interval: 1
+            })
+          )
+        }
+        return new Response(
+          JSON.stringify({
+            client_id: 'cli_race',
+            client_secret: 'sec_race',
+            user_info: { open_id: 'ou_creator_race', tenant_brand: 'feishu' }
+          })
+        )
+      }) as typeof fetch
+    })
+
+    let firstDmResult: unknown
+    workerModule.setWorkerTestOverrides({
+      runtimeFilePath: null,
+      clientFactory: () =>
+        new StubFeishuClient('ou_bot_race', async (onMessage) => {
+          // Simulate creator DM arriving immediately upon WS connect.
+          const accepted = await onMessage({
+            messageId: 'om_first_dm_race',
+            chatId: 'oc_dm_race',
+            chatType: 'p2p',
+            senderOpenId: 'ou_creator_race',
+            senderType: 'user',
+            messageType: 'text',
+            rawContent: JSON.stringify({ text: 'hello' }),
+            text: 'hello',
+            mentions: [],
+            createTimeMs: Date.now()
+          })
+          if (accepted && 'completion' in accepted && accepted.completion) {
+            firstDmResult = await accepted.completion
+          }
+        }),
+      registrationClient: regClient
+    })
+
+    const host = mockHost({
+      capabilities: ['storage:own', 'secrets:own', 'settings:own', 'notifications:show'],
+      settings: { callbackPort: 0, requestTimeoutSec: 300, autoConnect: true }
+    })
+    worker = await mountWorker(workerModule, { host })
+
+    await worker.request('registration.start', { name: 'RaceBot', targetBot: 'RaceOrca' })
+    for (let i = 0; i < 30; i++) {
+      const snap = await worker.request('bridge.getSnapshot')
+      if (snap.registration.state === 'succeeded') break
+      await new Promise((r) => setTimeout(r, 15))
+    }
+
+    const snap = await worker.request('bridge.getSnapshot')
+    assert.equal(snap.registration.state, 'succeeded')
+    assert.deepEqual(firstDmResult, { handled: true, reason: 'pair_success' })
+    assert.equal(snap.bots[0].ownerStatus, 'paired')
     assert.deepEqual(worker.refusals, [])
   })
 })

@@ -244,7 +244,8 @@ export async function deliverLateResult(
   }
   const ownerState = env.store.getOwnerState(bot.id)
   const tenantAppScope =
-    env.store.getBinding(existing.conversationKey)?.tenantAppScope ?? buildBotScope(bot.domain, bot.id, bot.appId)
+    env.store.getBinding(existing.conversationKey)?.tenantAppScope ??
+    buildBotScope(bot.domain, existing.botId, existing.appId)
   const decision = existing.ownerDm
     ? evaluateOwnerDmLateTarget(existing.ownerDm, tenantAppScope, bot, ownerState)
     : evaluateNotifyTarget(

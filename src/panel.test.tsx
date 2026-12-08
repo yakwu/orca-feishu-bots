@@ -211,4 +211,45 @@ describe('Feishu Bots declarative panel', () => {
     assert.deepEqual(panel.warnings, [])
     assert.deepEqual(panel.refusals, [])
   })
+
+  test('supports clearing secondary botRoutes via checkbox in edit mode without echoing plaintext URLs', async () => {
+    const botWithExtraRoutes: BridgeSnapshot['bots'][number] = {
+      ...SAMPLE_BOT,
+      routes: [
+        { name: 'CoderBot', webhookConfigured: true, webhookUrlPreview: 'https://hooks.orca.local/…', isDefault: true },
+        { name: 'ReviewBot', webhookConfigured: true, webhookUrlPreview: 'https://hooks.orca.local/…', isDefault: false }
+      ]
+    }
+    let snap = makeSnapshot({
+      bots: [botWithExtraRoutes],
+      stats: { ...makeSnapshot().stats, connectedBots: 1, totalBots: 1 }
+    })
+    const updates: UpdateBotInput[] = []
+
+    const host = mockHost({
+      requests: {
+        'bridge.getSnapshot': () => snap,
+        'bot.update': (input) => {
+          updates.push(input)
+          if (input.botRoutes === '') {
+            snap = { ...snap, bots: [{ ...botWithExtraRoutes, routes: [botWithExtraRoutes.routes[0]] }] }
+          }
+          return snap
+        }
+      }
+    })
+
+    panel = await mount(panelModule, { host })
+    await panel.press({ role: 'button', text: '编辑' })
+    assert.ok(panel.find({ label: '清空已保存的次要路由' }))
+
+    await panel.toggle({ label: '清空已保存的次要路由' })
+    await panel.press({ role: 'button', text: '保存' })
+
+    assert.equal(updates.length, 1)
+    assert.equal(updates[0].botRoutes, '')
+    assert.deepEqual(panel.errors, [])
+    assert.deepEqual(panel.warnings, [])
+    assert.deepEqual(panel.refusals, [])
+  })
 })

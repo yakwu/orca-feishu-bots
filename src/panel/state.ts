@@ -20,6 +20,7 @@ export interface EditBotDraft {
   webhookUrl: string
   clearWebhook: boolean
   botRoutes: string
+  clearBotRoutes: boolean
   allowedChatIds: string
   allowGroupPrefixWithoutMention: boolean
   groupReplyMode: GroupReplyMode
@@ -60,6 +61,7 @@ export const EMPTY_EDIT_DRAFT: EditBotDraft = {
   webhookUrl: '',
   clearWebhook: false,
   botRoutes: '',
+  clearBotRoutes: false,
   allowedChatIds: '',
   allowGroupPrefixWithoutMention: false,
   groupReplyMode: 'in-place',
@@ -145,6 +147,7 @@ export function enterEditMode(bot: BotProfileSnapshot): void {
     webhookUrl: '',
     clearWebhook: false,
     botRoutes: '',
+    clearBotRoutes: false,
     allowedChatIds: bot.allowedChatIds.join('\n'),
     allowGroupPrefixWithoutMention: bot.allowGroupPrefixWithoutMention,
     groupReplyMode: bot.groupReplyMode,
@@ -173,7 +176,11 @@ export async function submitUpdateBot(botId: string): Promise<void> {
         : draft.webhookUrl.trim()
           ? { webhookUrl: draft.webhookUrl.trim() }
           : {}),
-      ...(draft.botRoutes.trim() ? { botRoutes: draft.botRoutes.trim() } : {}),
+      ...(draft.clearBotRoutes
+        ? { botRoutes: '' }
+        : draft.botRoutes.trim()
+          ? { botRoutes: draft.botRoutes.trim() }
+          : {}),
       allowedChatIds: draft.allowedChatIds,
       allowGroupPrefixWithoutMention: draft.allowGroupPrefixWithoutMention,
       groupReplyMode: draft.groupReplyMode,

@@ -46,6 +46,7 @@ declare module 'node:http' {
     on(event: 'data', listener: (chunk: Uint8Array) => void): this
     on(event: 'end', listener: () => void): this
     on(event: 'error', listener: (err: Error) => void): this
+    pause(): this
     destroy(): void
   }
   export interface ServerResponse {

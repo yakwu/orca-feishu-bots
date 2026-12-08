@@ -11,7 +11,7 @@ import { DEFAULT_GLOBAL_SETTINGS, type BotConnectionSnapshot } from '../types'
 import { BotManager, type SecretStore } from './bot-manager'
 import { PAIRING_MAX_ATTEMPTS, PAIRING_TTL_MS } from './guard'
 import { buildAutomationCommand, buildMcpToolCommand, resolvePluginDir } from './setup-guide'
-import { BoundedCollection, BridgeStore, STORAGE_VALUE_BYTES, type KeyValueStorage } from './store'
+import { BoundedCollection, BridgeStore, STORAGE_KEYS, STORAGE_VALUE_BYTES, type KeyValueStorage } from './store'
 import { OrcaWebhookDispatcher, type BotDispatchPayload } from './webhook'
 
 class MemoryStorage implements KeyValueStorage {
@@ -427,6 +427,86 @@ describe('BotManager: pairing, cross-bot union_id reuse, group modes, timeout la
     assert.ok(!ntfBlocked.message?.includes('oc_grp_ok'))
 
     await manager.dispose()
+  })
+
+  test('rejects late delivery when binding was evicted and bot appId changed, resets owner on domain change, and blocks cross-region owner copy', async () => {
+    let clock = 8_000_000
+    const storage = new MemoryStorage()
+    const secrets = new MemorySecrets()
+    const store = new BridgeStore(storage)
+    const manager = new BotManager({
+      store,
+      secrets,
+      dispatcher: { dispatch: async () => ({ accepted: true, statusCode: 200 }) },
+      getSettings: () => ({ callbackPort: 0, requestTimeoutSec: 20, autoConnect: true }),
+      clientFactory: (bot) => new MockFeishuClient(`ou_bot_${bot.appId}`),
+      now: () => clock
+    })
+
+    const feishuBot = await manager.createBot({
+      name: 'CNBot',
+      appId: 'cli_old',
+      appSecret: 'sec_old',
+      domain: 'https://open.feishu.cn',
+      targetBot: 'CNBot',
+      webhookUrl: 'https://hooks.local/cn',
+      allowedChatIds: 'oc_grp_late'
+    })
+    const { code } = await manager.createPairingCode(feishuBot.id)
+    await manager.handleIncomingMessage(feishuBot.id, makeMsg({ chatId: 'oc_dm_cn', text: `/pair ${code}` }))
+
+    // Create a group request and let it time out.
+    const grpReq = await manager.handleIncomingMessage(
+      feishuBot.id,
+      makeMsg({
+        chatId: 'oc_grp_late',
+        chatType: 'group',
+        text: '@_user_1 slow',
+        mentions: [{ key: '@_user_1', openId: 'ou_bot_cli_old', name: 'CNBot' }]
+      })
+    )
+    clock += 25_000
+    await manager.sweepTimeouts()
+
+    // Evict binding from storage and rotate bot's appId, then re-pair Owner under the new appId.
+    await storage.set(STORAGE_KEYS.bindings, [])
+    const reloadedStore = new BridgeStore(storage)
+    const manager2 = new BotManager({
+      store: reloadedStore,
+      secrets,
+      dispatcher: { dispatch: async () => ({ accepted: true, statusCode: 200 }) },
+      getSettings: () => ({ callbackPort: 0, requestTimeoutSec: 20, autoConnect: true }),
+      clientFactory: (bot) => new MockFeishuClient(`ou_bot_${bot.appId}`),
+      now: () => clock
+    })
+    await manager2.initialize()
+    await manager2.updateBot({ botId: feishuBot.id, appId: 'cli_new' })
+    const { code: newCode } = await manager2.createPairingCode(feishuBot.id)
+    await manager2.handleIncomingMessage(feishuBot.id, makeMsg({ chatId: 'oc_dm_cn2', text: `/pair ${newCode}` }))
+
+    // Late delivery for request from cli_old must be rejected even though its binding was evicted.
+    const lateRes = await manager2.handleBotComplete({ requestId: grpReq.requestId!, answer: 'stale answer' })
+    assert.equal(lateRes.ok, false)
+    assert.equal(lateRes.code, 'forbidden')
+
+    // Cross-region owner reuse (Feishu -> Lark) must be rejected.
+    const larkBot = await manager2.createBot({
+      name: 'IntlBot',
+      appId: 'cli_intl',
+      appSecret: 'sec_intl',
+      domain: 'https://open.larksuite.com',
+      targetBot: 'IntlBot',
+      webhookUrl: 'https://hooks.local/intl'
+    })
+    await assert.rejects(() => manager2.copyOwnerFromBot(feishuBot.id, larkBot.id), /跨区域/)
+
+    // Changing domain on an existing paired bot (with same appId) must reset ownerState.
+    assert.equal(manager2.getSnapshot().bots.find((b) => b.id === feishuBot.id)?.ownerStatus, 'paired')
+    await manager2.updateBot({ botId: feishuBot.id, domain: 'https://open.larksuite.com' })
+    assert.equal(manager2.getSnapshot().bots.find((b) => b.id === feishuBot.id)?.ownerStatus, 'unpaired')
+
+    await manager.dispose()
+    await manager2.dispose()
   })
 })
 

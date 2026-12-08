@@ -42,7 +42,11 @@ export function OwnerAndSetup(props: {
   const ownerNameDraft = read(ownerNameDraftAtom)
 
   const copyCandidates = allBots.filter(
-    (other) => other.id !== bot.id && other.ownerStatus === 'paired' && Boolean(other.ownerPairing.ownerUnionId)
+    (other) =>
+      other.id !== bot.id &&
+      other.domain === bot.domain &&
+      other.ownerStatus === 'paired' &&
+      Boolean(other.ownerPairing.ownerUnionId)
   )
 
   const checklist = buildBotSetupChecklist(bot, setup)

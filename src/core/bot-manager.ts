@@ -132,7 +132,7 @@ export class BotManager {
 
   // --- Bot Profile CRUD & Connection Lifecycle ---
 
-  async createBot(input: CreateBotInput): Promise<BotProfile> {
+  async createBot(input: CreateBotInput, options?: { deferConnect?: boolean }): Promise<BotProfile> {
     await this.store.load()
     const name = input.name.trim()
     const appId = input.appId.trim()
@@ -169,14 +169,14 @@ export class BotManager {
       })
     }
 
-    if (profile.autoConnect && this.getSettings().autoConnect) {
+    if (!options?.deferConnect && profile.autoConnect && this.getSettings().autoConnect) {
       await this.connectBot(profile.id)
     }
     this.emitSnapshot()
     return profile
   }
 
-  async updateBot(input: UpdateBotInput): Promise<BotProfile> {
+  async updateBot(input: UpdateBotInput, options?: { deferConnect?: boolean }): Promise<BotProfile> {
     await this.store.load()
     const existing = this.store.getBot(input.botId)
     if (!existing) throw new Error(`机器人不存在: ${input.botId}`)
@@ -214,13 +214,17 @@ export class BotManager {
     }
     await this.store.saveBot(updated)
 
-    if (credentialsChanged && nextAppId !== existing.appId) {
+    if (nextAppId !== existing.appId || nextDomain !== existing.domain) {
       await this.serializeGuard(async () => {
         await this.store.saveOwnerState(updated.id, {})
       })
     }
 
-    if (credentialsChanged && this.runtimes.has(updated.id)) {
+    if (options?.deferConnect) {
+      if (credentialsChanged && this.runtimes.has(updated.id)) {
+        await this.disconnectBot(updated.id, false)
+      }
+    } else if (credentialsChanged && this.runtimes.has(updated.id)) {
       await this.connectBot(updated.id)
     } else if (updated.autoConnect && !this.runtimes.has(updated.id) && this.secretPresence.get(updated.id)) {
       await this.connectBot(updated.id)
@@ -333,7 +337,10 @@ export class BotManager {
   ): Promise<void> {
     await this.store.load()
     await this.serializeGuard(async () => {
-      const sourceOwner = copyOwnerFromBotId ? this.store.getOwnerState(copyOwnerFromBotId) : undefined
+      const targetBot = this.store.getBot(botId)
+      const sourceBot = copyOwnerFromBotId ? this.store.getBot(copyOwnerFromBotId) : undefined
+      const sameDomain = Boolean(sourceBot && targetBot && sourceBot.domain === targetBot.domain)
+      const sourceOwner = copyOwnerFromBotId && sameDomain ? this.store.getOwnerState(copyOwnerFromBotId) : undefined
       const validSource = sourceOwner?.ownerOpenId && sourceOwner.ownerUnionId ? sourceOwner : undefined
       if (openId || validSource) {
         await this.store.saveOwnerState(botId, {
@@ -358,6 +365,9 @@ export class BotManager {
       const fromBot = this.store.getBot(fromBotId)
       const toBot = this.store.getBot(toBotId)
       if (!fromBot || !toBot) throw new Error('指定的机器人不存在')
+      if (fromBot.domain !== toBot.domain) {
+        throw new Error('跨区域（Feishu / Lark）机器人不能复用 Owner 身份')
+      }
       const sourceOwner = this.store.getOwnerState(fromBotId)
       if (!sourceOwner.ownerOpenId) throw new Error('源机器人尚未完成 Owner 认主')
       if (!sourceOwner.ownerUnionId) {

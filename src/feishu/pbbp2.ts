@@ -52,7 +52,7 @@ function appendBytesField(target: number[], fieldNum: number, data: Uint8Array):
   }
 }
 
-export function marshalPbbp2Frame(frame: Pbbp2Frame): Uint8Array {
+export function marshalPbbp2Frame(frame: Pbbp2Frame): Uint8Array<ArrayBuffer> {
   const out: number[] = []
   appendVarintField(out, 1, frame.seqId)
   appendVarintField(out, 2, frame.logId)

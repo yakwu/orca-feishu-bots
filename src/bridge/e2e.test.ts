@@ -91,6 +91,17 @@ describe('LocalCallbackServer + scripts/mcp-bridge.ts end-to-end', () => {
       })
       assert.equal(unauth.status, 401)
 
+      // Oversized payload (> 1 MiB) -> clean HTTP 413 with Connection: close (no abrupt socket reset).
+      const oversized = await fetch(`${started.callbackUrl}/callback/complete`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${started.token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ request_id: 'req_big', answer: 'a'.repeat(1024 * 1024 + 4096) })
+      })
+      assert.equal(oversized.status, 413)
+      assert.equal(oversized.headers.get('connection')?.toLowerCase(), 'close')
+      const oversizedJson = (await oversized.json()) as { ok: boolean; error: string }
+      assert.deepEqual(oversizedJson, { ok: false, error: 'payload_too_large' })
+
       // End-to-end over real `bun scripts/mcp-bridge.ts`.
       const replies = await runMcpLines(
         [

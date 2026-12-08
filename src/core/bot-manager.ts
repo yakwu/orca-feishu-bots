@@ -169,6 +169,9 @@ export class BotManager {
     if (!name) throw new Error('机器人名称不能为空')
     if (!appId) throw new Error('Feishu App ID 不能为空')
     if (!appSecret) throw new Error('Feishu App Secret 不能为空')
+    if (targetBot.length > 80 || !isValidBotName(targetBot)) {
+      throw new Error('绑定 Orca Bot 名称格式无效（不能为空、不能以 # 开头、不能包含 = 或换行符）')
+    }
 
     const explicitWebhookUrl = input.webhookUrl?.trim() ?? ''
     const reuseFrom = input.reuseWebhookFromBot?.trim() ?? ''
@@ -233,12 +236,23 @@ export class BotManager {
       nextWebhookUrl = savedUrl
     }
 
+    let nextTargetBot = existing.targetBot
+    if (input.targetBot !== undefined) {
+      const trimmedTargetBot = input.targetBot.trim()
+      if (trimmedTargetBot) {
+        if (trimmedTargetBot.length > 80 || !isValidBotName(trimmedTargetBot)) {
+          throw new Error('绑定 Orca Bot 名称格式无效（不能为空、不能以 # 开头、不能包含 = 或换行符）')
+        }
+        nextTargetBot = trimmedTargetBot
+      }
+    }
+
     const updated: BotProfile = {
       ...existing,
       name: input.name !== undefined ? input.name.trim() || existing.name : existing.name,
       appId: nextAppId || existing.appId,
       domain: nextDomain,
-      targetBot: input.targetBot !== undefined ? input.targetBot.trim() || existing.targetBot : existing.targetBot,
+      targetBot: nextTargetBot,
       webhookUrl: nextWebhookUrl,
       botRoutes: input.botRoutes !== undefined ? input.botRoutes.trim() : existing.botRoutes,
       allowedChatIds: input.allowedChatIds !== undefined ? input.allowedChatIds.trim() : existing.allowedChatIds,

@@ -6,6 +6,7 @@ import { assert, describe, test } from 'orca/testing'
 import type { FeishuClient, FeishuMessageHandler, FeishuStatusHandler } from '../feishu/types'
 import { DEFAULT_GLOBAL_SETTINGS, type BotConnectionSnapshot, type LocalOrcaBot } from '../types'
 import { BotManager, type SecretStore } from './bot-manager'
+import { extractBotRouteCommand } from './guard'
 import { discoverLocalOrcaBots } from './orca-bots'
 import { buildKnownWebhookBots, findSavedWebhookUrlForOrcaBot, lookupKnownWebhookBot } from './routes'
 import { BridgeStore, type KeyValueStorage } from './store'
@@ -306,6 +307,115 @@ describe('Known Webhook URL auto-reuse & worker-side resolution', () => {
     assert.ok(manager.getSnapshot().localOrcaBots.some((b) => b.name === '运维小助手'))
     assert.ok(store.getBot(bot1.id))
 
+    // 7. Consistent targetBot validation on createBot and updateBot.
+    await assert.rejects(
+      () =>
+        manager.createBot({
+          name: 'BadHash',
+          appId: 'cli_bad_1',
+          appSecret: 'sec_bad_1',
+          targetBot: '#HiddenBot'
+        }),
+      /绑定 Orca Bot 名称格式无效/
+    )
+    await assert.rejects(
+      () =>
+        manager.createBot({
+          name: 'BadEq',
+          appId: 'cli_bad_2',
+          appSecret: 'sec_bad_2',
+          targetBot: 'Bad=Name'
+        }),
+      /绑定 Orca Bot 名称格式无效/
+    )
+    await assert.rejects(
+      () => manager.updateBot({ botId: bot1.id, targetBot: '#BadUpdate' }),
+      /绑定 Orca Bot 名称格式无效/
+    )
+    await assert.rejects(
+      () => manager.updateBot({ botId: bot1.id, targetBot: 'Bad=Update' }),
+      /绑定 Orca Bot 名称格式无效/
+    )
+    await assert.rejects(
+      () => manager.updateBot({ botId: bot1.id, targetBot: 'a'.repeat(81) }),
+      /绑定 Orca Bot 名称格式无效/
+    )
+    // Valid multi-word targetBot succeeds on updateBot.
+    await manager.updateBot({ botId: bot1.id, targetBot: 'Issue 管家' })
+    assert.equal(store.getBot(bot1.id)?.targetBot, 'Issue 管家')
+
     await manager.dispose()
+  })
+
+  test('ignores prototype keys like toString and constructor in lookupKnownWebhookBot', () => {
+    const known = {
+      开发专家: { botName: '开发专家', sourceLabel: 'Dev', maskedUrl: 'https://hooks.orca.local/…' }
+    }
+    assert.equal(lookupKnownWebhookBot(known, 'toString'), undefined)
+    assert.equal(lookupKnownWebhookBot(known, 'constructor'), undefined)
+    assert.equal(lookupKnownWebhookBot(known, 'valueOf'), undefined)
+    assert.equal(lookupKnownWebhookBot(known, 'hasOwnProperty'), undefined)
+    assert.equal(lookupKnownWebhookBot(known, '__proto__'), undefined)
+    assert.equal(lookupKnownWebhookBot(known, '开发专家')?.botName, '开发专家')
+  })
+
+  test('extractBotRouteCommand matches multi-word routes longest-first without prefix collision', () => {
+    const routes = [
+      { name: 'CoderBot', webhookUrl: 'https://hooks.orca.local/coder', isDefault: true },
+      { name: 'Issue', webhookUrl: 'https://hooks.orca.local/issue-short', isDefault: false },
+      { name: 'Issue 管家', webhookUrl: 'https://hooks.orca.local/issue-full', isDefault: false },
+      { name: 'Codex 账号池管家', webhookUrl: 'https://hooks.orca.local/codex', isDefault: false }
+    ]
+
+    // Multi-word route with prompt (longest-first beats shorter "Issue" prefix).
+    const multi = extractBotRouteCommand('/Issue 管家 check this', routes)
+    assert.equal(multi.matched, true)
+    if (multi.matched) {
+      assert.equal(multi.route.name, 'Issue 管家')
+      assert.equal(multi.prompt, 'check this')
+    }
+
+    // Case-insensitive multi-word match with extra whitespace and newline.
+    const multiCi = extractBotRouteCommand('/issue 管家   check\nline 2', routes)
+    assert.equal(multiCi.matched, true)
+    if (multiCi.matched) {
+      assert.equal(multiCi.route.name, 'Issue 管家')
+      assert.equal(multiCi.prompt, 'check\nline 2')
+    }
+
+    // Multi-word route with end-of-string (no prompt).
+    const multiBare = extractBotRouteCommand('/Codex 账号池管家', routes)
+    assert.equal(multiBare.matched, true)
+    if (multiBare.matched) {
+      assert.equal(multiBare.route.name, 'Codex 账号池管家')
+      assert.equal(multiBare.prompt, '')
+    }
+
+    // Shorter prefix still matches when followed by whitespace.
+    const shortMatch = extractBotRouteCommand('/Issue check this', routes)
+    assert.equal(shortMatch.matched, true)
+    if (shortMatch.matched) {
+      assert.equal(shortMatch.route.name, 'Issue')
+      assert.equal(shortMatch.prompt, 'check this')
+    }
+
+    // Prefix non-collision: non-whitespace immediately following route name must NOT match.
+    assert.equal(extractBotRouteCommand('/Issue2 check this', routes).matched, false)
+    assert.equal(extractBotRouteCommand('/Issue管家 check this', routes).matched, false)
+
+    // Single-token behavior, colon delimiters, and leading @mention stripping remain intact.
+    const colon = extractBotRouteCommand('/CoderBot: run tests', routes)
+    assert.equal(colon.matched, true)
+    if (colon.matched) {
+      assert.equal(colon.route.name, 'CoderBot')
+      assert.equal(colon.prompt, 'run tests')
+    }
+
+    const withMention = extractBotRouteCommand('@_user_1 /Issue 管家 帮我看下 PR #4', routes)
+    assert.equal(withMention.matched, true)
+    if (withMention.matched) {
+      assert.equal(withMention.route.name, 'Issue 管家')
+      assert.equal(withMention.prompt, '帮我看下 PR #4')
+    }
   })
 })

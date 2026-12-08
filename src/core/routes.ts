@@ -12,10 +12,6 @@ export function isValidBotName(raw: string): boolean {
   return trimmed.length > 0 && VALID_BOT_NAME_RE.test(trimmed)
 }
 
-export function normalizeBotNameKey(name: string): string {
-  return name.replace(/\s+/g, '').toLowerCase()
-}
-
 /** Masks a webhook URL to protocol + host only so secrets/tokens are never echoed. */
 export function maskWebhookUrl(raw: string): string {
   const trimmed = raw.trim()
@@ -200,7 +196,9 @@ export function lookupKnownWebhookBot(
   if (!knownWebhookBots) return undefined
   const clean = botName.trim()
   if (!clean) return undefined
-  if (knownWebhookBots[clean]) return knownWebhookBots[clean]
+  if (Object.prototype.hasOwnProperty.call(knownWebhookBots, clean)) {
+    return knownWebhookBots[clean]
+  }
   const lower = clean.toLowerCase()
   for (const [key, info] of Object.entries(knownWebhookBots)) {
     if (key.toLowerCase() === lower || info.botName.toLowerCase() === lower) {

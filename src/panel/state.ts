@@ -104,7 +104,7 @@ export function isAddDraftEmpty(draft: AddBotDraft): boolean {
     !draft.appId.trim() &&
     !draft.appSecret.trim() &&
     draft.domain === FEISHU_OPEN_DOMAIN &&
-    (draft.targetBot === '' || draft.targetBot === 'MyBot') &&
+    !draft.targetBot.trim() &&
     !draft.targetBotCustom &&
     !draft.webhookUrl.trim() &&
     !draft.copyOwnerFromBotId

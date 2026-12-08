@@ -80,9 +80,10 @@ export function BotDetail(props: {
     ? connectionBadge(bot.connection.state)
     : { label: '待补填 App Secret', tone: 'warning' as const }
 
+  const primaryRouteConfigured = Boolean(bot.webhookUrlPreview)
+
   if (isEditing) {
     const draft = read(editDraftAtom)
-    const primaryRouteConfigured = Boolean(bot.webhookUrlPreview)
     const targetBotChanged =
       Boolean(draft.targetBot.trim()) && draft.targetBot.trim().toLowerCase() !== bot.targetBot.trim().toLowerCase()
     const knownWebhook = lookupKnownWebhookBot(knownWebhookBots, draft.targetBot)
@@ -92,7 +93,7 @@ export function BotDetail(props: {
     const webhookPlaceholder =
       willReuseWebhook && knownWebhook
         ? `将自动复用 (${knownWebhook.maskedUrl})`
-        : bot.webhookConfigured
+        : primaryRouteConfigured
           ? `当前: ${bot.webhookUrlPreview}`
           : 'https://...'
 
@@ -148,7 +149,7 @@ export function BotDetail(props: {
             />
             {willReuseWebhook && knownWebhook ? <WebhookReuseHint info={knownWebhook} /> : null}
           </Stack>
-          {bot.webhookConfigured ? (
+          {primaryRouteConfigured ? (
             <Checkbox
               label="清空已保存的 Webhook URL"
               checked={draft.clearWebhook}
@@ -218,9 +219,9 @@ export function BotDetail(props: {
     { label: 'Orca Bot', value: bot.targetBot, code: true },
     {
       label: 'Webhook',
-      value: bot.webhookConfigured ? bot.webhookUrlPreview : '未配置',
-      tone: bot.webhookConfigured ? 'success' : 'warning',
-      code: bot.webhookConfigured
+      value: primaryRouteConfigured ? bot.webhookUrlPreview : '未配置',
+      tone: primaryRouteConfigured ? 'success' : 'warning',
+      code: primaryRouteConfigured
     },
     {
       label: '群回复模式',

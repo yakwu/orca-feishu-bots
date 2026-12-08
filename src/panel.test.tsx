@@ -816,4 +816,37 @@ describe('Feishu Bots declarative panel', () => {
     assert.deepEqual(panel.warnings, [])
     assert.deepEqual(panel.refusals, [])
   })
+
+  test('checks primaryRouteConfigured instead of overall webhookConfigured when only secondary routes have URLs', async () => {
+    const secondaryOnlyBot: BridgeSnapshot['bots'][number] = {
+      ...SAMPLE_BOT,
+      webhookConfigured: true,
+      webhookUrlPreview: '',
+      routes: [
+        { name: 'CoderBot', webhookConfigured: false, webhookUrlPreview: '', isDefault: true },
+        { name: 'ReviewBot', webhookConfigured: true, webhookUrlPreview: 'https://hooks.orca.local/…', isDefault: false }
+      ]
+    }
+    const snap = makeSnapshot({
+      bots: [secondaryOnlyBot],
+      stats: { ...makeSnapshot().stats, connectedBots: 1, totalBots: 1 }
+    })
+    const drafts = createMockDraftHandlers()
+    const host = mockHost({
+      requests: {
+        ...drafts.requests,
+        'bridge.getSnapshot': () => snap
+      }
+    })
+
+    panel = await mount(panelModule, { host })
+    await panel.press({ role: 'button', text: '编辑' })
+    // Primary route has no saved webhook, so the clear-primary-webhook checkbox must NOT be shown.
+    assert.equal(panel.find({ label: '清空已保存的 Webhook URL' }), null)
+    // Secondary route IS configured, so clear-secondary-routes checkbox IS shown.
+    assert.ok(panel.find({ label: '清空已保存的次要路由' }))
+    assert.deepEqual(panel.errors, [])
+    assert.deepEqual(panel.warnings, [])
+    assert.deepEqual(panel.refusals, [])
+  })
 })

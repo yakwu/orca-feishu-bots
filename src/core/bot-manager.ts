@@ -16,9 +16,17 @@ import {
   type ConfigExportResult,
   type ConfigImportResult,
   type GlobalSettings,
+  type HistoryMaintenanceResult,
+  type HistoryPruneRetention,
   type LocalOrcaBot,
   type RegistrationSnapshot,
-  type SetupSnapshot
+  type RequestQueryInput,
+  type RequestQueryResult,
+  type SetupSnapshot,
+  type StorageStats,
+  type UsageRefreshResult,
+  type UsageReportInput,
+  type UsageReportResult
 } from '../types'
 import { buildConfigBackup, parseAndValidateConfigBackup, serializeConfigBackup } from './config-backup'
 import { generatePairingCode } from './guard'
@@ -27,6 +35,8 @@ import { RequestEngine, type IncomingResult } from './request-engine'
 import { findSavedWebhookUrlForOrcaBot, isValidBotName, parseExtraBotRoutes, serializeExtraBotRoutes } from './routes'
 import { buildBridgeSnapshot, offlineStatus } from './snapshot'
 import type { BridgeStore } from './store'
+import { buildUsageReport, queryRequests } from './usage-rollup'
+import type { UsageTracker } from './usage-tracker'
 import { createKeyedSerialQueue, createSerialQueue, errText, unrefTimer } from './utils'
 import type { BotDispatcher } from './webhook'
 
@@ -45,6 +55,7 @@ export type FeishuClientFactory = (bot: BotProfile, appSecret: string) => Feishu
 export interface BotManagerOptions {
   store: BridgeStore; secrets: SecretStore; dispatcher: BotDispatcher; getSettings: () => GlobalSettings
   clientFactory?: FeishuClientFactory; discoverLocalOrcaBots?: () => Promise<LocalOrcaBot[]>
+  usageTracker?: UsageTracker | null
   getRegistrationSnapshot?: () => RegistrationSnapshot; getSetupSnapshot?: () => SetupSnapshot
   onSnapshotChanged?: (snapshot: BridgeSnapshot) => void; onNotify?: (title: string, body: string) => void
   now?: () => number; log?: (msg: string) => void
@@ -76,6 +87,7 @@ export class BotManager {
   private readonly getSettings: () => GlobalSettings
   private readonly clientFactory: FeishuClientFactory
   private readonly discoverOrcaBotsImpl: () => Promise<LocalOrcaBot[]>
+  private readonly usageTracker: UsageTracker | null
   private readonly getRegistrationSnapshot: () => RegistrationSnapshot
   private readonly getSetupSnapshot: () => SetupSnapshot
   private readonly onSnapshotChanged?: (snapshot: BridgeSnapshot) => void
@@ -87,6 +99,7 @@ export class BotManager {
   private readonly connectGeneration = new Map<string, number>()
   private readonly serializeGuard = createSerialQueue()
   private readonly withBotLifecycleLock = createKeyedSerialQueue()
+  private readonly attributingIds = new Set<string>()
   private localOrcaBots: LocalOrcaBot[] = []
   private readonly engine: RequestEngine
   private disposed = false
@@ -97,6 +110,7 @@ export class BotManager {
   constructor(opts: BotManagerOptions) {
     this.store = opts.store; this.secrets = opts.secrets; this.getSettings = opts.getSettings
     this.discoverOrcaBotsImpl = opts.discoverLocalOrcaBots ?? (() => discoverLocalOrcaBots())
+    this.usageTracker = opts.usageTracker ?? null
     this.getRegistrationSnapshot = opts.getRegistrationSnapshot ?? (() => IDLE_REGISTRATION)
     this.getSetupSnapshot = opts.getSetupSnapshot ?? (() => UNRESOLVED_SETUP)
     this.onSnapshotChanged = opts.onSnapshotChanged; this.now = opts.now ?? Date.now; this.log = opts.log ?? (() => undefined)
@@ -106,6 +120,7 @@ export class BotManager {
       getClient: (id) => this.runtimes.get(id)?.client ?? null,
       updateClientStatus: (id, status) => { const rt = this.runtimes.get(id); if (rt) rt.status = status },
       serializeGuard: (fn) => this.serializeGuard(fn), emitSnapshot: () => this.emitSnapshot(),
+      onRequestSettled: (requestId) => this.scheduleUsageAttribution(requestId),
       onNotify: opts.onNotify, now: this.now, log: this.log
     })
   }
@@ -120,6 +135,10 @@ export class BotManager {
       await Promise.allSettled(bots.filter((b) => b.autoConnect && this.secretPresence.get(b.id)).map((b) => this.connectBot(b.id)))
     }
     this.emitSnapshot({ immediate: true })
+    if (this.usageTracker) {
+      // Async background attribution for recent unattributed/partial requests.
+      void this.refreshUsage({ windowHours: 24 }).catch((err) => this.log(`startup usage refresh skipped: ${errText(err)}`))
+    }
   }
 
   async dispose(): Promise<void> {
@@ -494,6 +513,118 @@ export class BotManager {
   handleBotContext = (i: { requestId: string }) => this.engine.handleBotContext(i)
   sweepTimeouts = (nowOverride?: number) => this.engine.sweepTimeouts(nowOverride)
   flushPendingDeliveries = (targetBotId?: string) => this.engine.flushPendingDeliveries(targetBotId)
+
+  // --- Request Query, Usage Attribution & History Maintenance ---
+
+  private scheduleUsageAttribution(requestId: string): void {
+    if (!this.usageTracker || this.disposed || this.attributingIds.has(requestId)) return
+    this.attributingIds.add(requestId)
+    void this.attributeSingleRequest(requestId)
+      .catch((err) => this.log(`usage attribution skipped for ${requestId}: ${errText(err)}`))
+      .finally(() => { this.attributingIds.delete(requestId) })
+  }
+
+  private async attributeSingleRequest(requestId: string): Promise<boolean> {
+    if (!this.usageTracker || this.disposed) return false
+    const rec = this.store.getRequest(requestId)
+    if (!rec || rec.kind === 'notify') return false
+    const nextUsage = await this.usageTracker.attributeRequest({
+      requestId: rec.requestId,
+      targetBot: rec.targetBot,
+      createdAt: rec.createdAt,
+      completedAt: rec.completedAt,
+      postedAt: rec.postedAt,
+      status: rec.status
+    })
+    if (this.disposed) return false
+    const prev = rec.usage
+    const changed =
+      !prev ||
+      prev.total.total !== nextUsage.total.total ||
+      prev.downstream.total !== nextUsage.downstream.total ||
+      prev.costUsd !== nextUsage.costUsd ||
+      prev.status !== nextUsage.status ||
+      (prev.unattributedCount ?? 0) !== (nextUsage.unattributedCount ?? 0)
+    if (!changed && nextUsage.status === 'pending') return false
+    await this.store.updateRequest(requestId, (cur) => ({ ...cur, usage: nextUsage }))
+    if (changed) this.emitSnapshot()
+    return changed
+  }
+
+  async queryRequests(input?: RequestQueryInput): Promise<RequestQueryResult> {
+    await this.store.load()
+    return queryRequests(this.store.listAllRequests(), this.store.listBots(), input, this.now())
+  }
+
+  async getUsageReport(input?: UsageReportInput): Promise<UsageReportResult> {
+    await this.store.load()
+    return buildUsageReport(
+      this.store.listUsageRollup(),
+      this.store.listBots(),
+      this.store.getStorageStats(),
+      input,
+      this.now()
+    )
+  }
+
+  async refreshUsage(input?: { windowHours?: number }): Promise<UsageRefreshResult> {
+    await this.store.load()
+    const windowHours = Math.max(1, Math.min(168, input?.windowHours ?? 24))
+    const cutoff = this.now() - windowHours * 3_600_000
+    let scanned = 0
+    let updated = 0
+
+    if (this.usageTracker) {
+      this.usageTracker.clearCache()
+      const candidates = this.store.listAllRequests().filter((r) => {
+        if (r.kind === 'notify' || r.createdAt < cutoff) return false
+        if (!r.usage) return true
+        if (r.usage.status !== 'final') return true
+        if ((r.usage.nodes?.length ?? 0) > 1 || r.usage.downstream.total > 0 || (r.usage.unattributedCount ?? 0) > 0) return true
+        return false
+      })
+      scanned = candidates.length
+      const results = await Promise.allSettled(candidates.map((c) => this.attributeSingleRequest(c.requestId)))
+      for (const r of results) {
+        if (r.status === 'fulfilled' && r.value) updated++
+      }
+      if (updated > 0) await this.store.flush()
+    }
+
+    const snapshot = this.getSnapshot()
+    if (updated > 0) this.onSnapshotChanged?.(snapshot)
+    const report = await this.getUsageReport()
+    return { updated, scanned, report, snapshot }
+  }
+
+  async getStorageStats(): Promise<StorageStats> {
+    await this.store.load()
+    return this.store.getStorageStats()
+  }
+
+  async compactHistory(): Promise<HistoryMaintenanceResult> {
+    await this.store.load()
+    const res = await this.store.compactHistory()
+    const snapshot = this.getSnapshot()
+    this.onSnapshotChanged?.(snapshot)
+    return { ...res, snapshot }
+  }
+
+  async pruneHistory(retention: HistoryPruneRetention): Promise<HistoryMaintenanceResult> {
+    await this.store.load()
+    const res = await this.store.pruneHistory(retention, this.now())
+    const snapshot = this.getSnapshot()
+    this.onSnapshotChanged?.(snapshot)
+    return { ...res, snapshot }
+  }
+
+  async clearHistoryAndStats(): Promise<HistoryMaintenanceResult> {
+    await this.store.load()
+    const res = await this.store.clearHistoryAndStats()
+    const snapshot = this.getSnapshot()
+    this.onSnapshotChanged?.(snapshot)
+    return { ...res, snapshot }
+  }
 
   getSnapshot(): BridgeSnapshot {
     return buildBridgeSnapshot({

@@ -236,84 +236,102 @@ export class BotManager {
   }
 
   async updateBot(input: UpdateBotInput, options?: { deferConnect?: boolean }): Promise<BotProfile> {
-    await this.store.load()
-    const existing = this.store.getBot(input.botId)
-    if (!existing) throw new Error(`机器人不存在: ${input.botId}`)
-
-    const nextAppId = input.appId !== undefined ? input.appId.trim() : existing.appId
-    const nextDomain =
-      input.domain !== undefined ? input.domain.trim().replace(/\/+$/, '') || FEISHU_OPEN_DOMAIN : existing.domain
-    const nextSecret = input.appSecret?.trim()
-    const credentialsChanged = nextAppId !== existing.appId || nextDomain !== existing.domain || Boolean(nextSecret)
-
-    let nextWebhookUrl = existing.webhookUrl
-    if (input.webhookUrl !== undefined) {
-      nextWebhookUrl = input.webhookUrl.trim()
-    } else if (input.reuseWebhookFromBot?.trim()) {
-      const reuseName = input.reuseWebhookFromBot.trim()
-      const savedUrl = findSavedWebhookUrlForOrcaBot(this.store.listBots(), reuseName)
-      if (!savedUrl) {
-        throw new Error(`未找到「${reuseName}」已保存的 Webhook URL，请手动填写`)
-      }
-      nextWebhookUrl = savedUrl
+    const mayInvalidateConnect =
+      input.appId !== undefined ||
+      input.domain !== undefined ||
+      Boolean(input.appSecret?.trim()) ||
+      Boolean(options?.deferConnect) ||
+      input.autoConnect === false
+    if (mayInvalidateConnect) {
+      this.bumpBotGeneration(input.botId)
     }
 
-    let nextTargetBot = existing.targetBot
-    if (input.targetBot !== undefined) {
-      const trimmedTargetBot = input.targetBot.trim()
-      if (trimmedTargetBot) {
-        if (trimmedTargetBot.length > 80 || !isValidBotName(trimmedTargetBot)) {
-          throw new Error('绑定 Orca Bot 名称格式无效（不能为空、不能以 # 开头、不能包含 = 或换行符）')
+    return this.withBotLifecycleLock(input.botId, async () => {
+      const entryGen = this.connectGeneration.get(input.botId) ?? 0
+      await this.store.load()
+      const existing = this.store.getBot(input.botId)
+      if (!existing) throw new Error(`机器人不存在: ${input.botId}`)
+
+      const nextAppId = input.appId !== undefined ? input.appId.trim() : existing.appId
+      const nextDomain =
+        input.domain !== undefined ? input.domain.trim().replace(/\/+$/, '') || FEISHU_OPEN_DOMAIN : existing.domain
+      const nextSecret = input.appSecret?.trim()
+      const credentialsChanged = nextAppId !== existing.appId || nextDomain !== existing.domain || Boolean(nextSecret)
+
+      let nextWebhookUrl = existing.webhookUrl
+      if (input.webhookUrl !== undefined) {
+        nextWebhookUrl = input.webhookUrl.trim()
+      } else if (input.reuseWebhookFromBot?.trim()) {
+        const reuseName = input.reuseWebhookFromBot.trim()
+        const savedUrl = findSavedWebhookUrlForOrcaBot(this.store.listBots(), reuseName)
+        if (!savedUrl) {
+          throw new Error(`未找到「${reuseName}」已保存的 Webhook URL，请手动填写`)
         }
-        nextTargetBot = trimmedTargetBot
+        nextWebhookUrl = savedUrl
       }
-    }
 
-    const updated: BotProfile = {
-      ...existing,
-      name: input.name !== undefined ? input.name.trim() || existing.name : existing.name,
-      appId: nextAppId || existing.appId,
-      domain: nextDomain,
-      targetBot: nextTargetBot,
-      webhookUrl: nextWebhookUrl,
-      botRoutes: input.botRoutes !== undefined ? input.botRoutes.trim() : existing.botRoutes,
-      allowedChatIds: input.allowedChatIds !== undefined ? input.allowedChatIds.trim() : existing.allowedChatIds,
-      allowGroupPrefixWithoutMention:
-        input.allowGroupPrefixWithoutMention !== undefined
-          ? input.allowGroupPrefixWithoutMention
-          : existing.allowGroupPrefixWithoutMention,
-      groupReplyMode:
-        input.groupReplyMode === 'owner-dm' || input.groupReplyMode === 'in-place'
-          ? input.groupReplyMode
-          : existing.groupReplyMode,
-      autoConnect: input.autoConnect !== undefined ? input.autoConnect : existing.autoConnect,
-      updatedAt: this.now()
-    }
-
-    if (nextSecret) {
-      await this.secrets.set(secretKeyForBot(updated.id), nextSecret)
-      this.secretPresence.set(updated.id, true)
-    }
-    await this.store.saveBot(updated)
-
-    if (nextAppId !== existing.appId || nextDomain !== existing.domain) {
-      await this.serializeGuard(async () => {
-        await this.store.saveOwnerState(updated.id, {})
-      })
-    }
-
-    if (options?.deferConnect) {
-      if (credentialsChanged && this.runtimes.has(updated.id)) {
-        await this.disconnectBot(updated.id, false)
+      let nextTargetBot = existing.targetBot
+      if (input.targetBot !== undefined) {
+        const trimmedTargetBot = input.targetBot.trim()
+        if (trimmedTargetBot) {
+          if (trimmedTargetBot.length > 80 || !isValidBotName(trimmedTargetBot)) {
+            throw new Error('绑定 Orca Bot 名称格式无效（不能为空、不能以 # 开头、不能包含 = 或换行符）')
+          }
+          nextTargetBot = trimmedTargetBot
+        }
       }
-    } else if (credentialsChanged && this.runtimes.has(updated.id)) {
-      await this.connectBot(updated.id)
-    } else if (updated.autoConnect && !this.runtimes.has(updated.id) && this.secretPresence.get(updated.id)) {
-      await this.connectBot(updated.id)
-    }
 
-    this.emitSnapshot({ immediate: true })
-    return updated
+      const updated: BotProfile = {
+        ...existing,
+        name: input.name !== undefined ? input.name.trim() || existing.name : existing.name,
+        appId: nextAppId || existing.appId,
+        domain: nextDomain,
+        targetBot: nextTargetBot,
+        webhookUrl: nextWebhookUrl,
+        botRoutes: input.botRoutes !== undefined ? input.botRoutes.trim() : existing.botRoutes,
+        allowedChatIds: input.allowedChatIds !== undefined ? input.allowedChatIds.trim() : existing.allowedChatIds,
+        allowGroupPrefixWithoutMention:
+          input.allowGroupPrefixWithoutMention !== undefined
+            ? input.allowGroupPrefixWithoutMention
+            : existing.allowGroupPrefixWithoutMention,
+        groupReplyMode:
+          input.groupReplyMode === 'owner-dm' || input.groupReplyMode === 'in-place'
+            ? input.groupReplyMode
+            : existing.groupReplyMode,
+        autoConnect: input.autoConnect !== undefined ? input.autoConnect : existing.autoConnect,
+        updatedAt: this.now()
+      }
+
+      if (nextSecret) {
+        await this.secrets.set(secretKeyForBot(updated.id), nextSecret)
+        this.secretPresence.set(updated.id, true)
+      }
+      await this.store.saveBot(updated)
+
+      if (nextAppId !== existing.appId || nextDomain !== existing.domain) {
+        await this.serializeGuard(async () => {
+          await this.store.saveOwnerState(updated.id, {})
+        })
+      }
+
+      const superseded = this.disposed || (this.connectGeneration.get(updated.id) ?? 0) !== entryGen
+      if (options?.deferConnect) {
+        if (credentialsChanged && this.runtimes.has(updated.id)) {
+          await this.disconnectBotInternal(updated.id, false)
+        }
+      } else if (!superseded) {
+        if (credentialsChanged && this.runtimes.has(updated.id)) {
+          const gen = this.bumpBotGeneration(updated.id)
+          await this.connectBotInternal(updated.id, gen)
+        } else if (updated.autoConnect && !this.runtimes.has(updated.id) && this.secretPresence.get(updated.id)) {
+          const gen = this.bumpBotGeneration(updated.id)
+          await this.connectBotInternal(updated.id, gen)
+        }
+      }
+
+      this.emitSnapshot({ immediate: true })
+      return updated
+    })
   }
 
   async addBotRoute(input: AddBotRouteInput): Promise<BotProfile> {

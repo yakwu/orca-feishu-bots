@@ -64,6 +64,7 @@ export class RequestEngine {
   private readonly lateDeliveries = new Set<string>()
   private readonly pendingReactions = new Map<string, Promise<string | null>>()
   private readonly backgroundTasks = new Set<Promise<unknown>>()
+  private disposed = false
 
   constructor(private readonly env: RequestEngineEnv) {}
 
@@ -105,6 +106,7 @@ export class RequestEngine {
   }
 
   dispose(): void {
+    this.disposed = true
     for (const timer of this.timers.values()) clearTimeout(timer)
     this.timers.clear()
     this.pendingReactions.clear()
@@ -412,10 +414,10 @@ export class RequestEngine {
     )
 
     if (!dispatchRes.accepted) {
-      const outcomeAfterDispatchFailure = await this.withRequestLock(requestId, async () => {
+      return this.withRequestLock(requestId, async (): Promise<IncomingResult> => {
         const current = this.env.store.getRequest(requestId)
         if (!current || current.outcome || current.status === 'posted') {
-          return 'settled' as const
+          return { handled: true, reason: 'already_settled', requestId }
         }
         if (current.status === 'dispatched' || current.progressHistory.length > 0) {
           const dispatchedAt = current.dispatchedAt ?? this.env.now()
@@ -428,21 +430,14 @@ export class RequestEngine {
           }))
           this.scheduleTimeout(requestId, timeoutMs)
           this.preparingRequestIds.delete(requestId)
-          return 'live' as const
+          this.env.emitSnapshot()
+          return { handled: true, reason: 'dispatched', requestId }
         }
-        return 'failed' as const
+        await this.transitionTerminalLocked(requestId, 'failed', () => ({
+          errorMessage: dispatchRes.error ?? 'Dispatch to Orca Bot failed'
+        }))
+        return { handled: true, reason: 'dispatch_failed', requestId }
       })
-      if (outcomeAfterDispatchFailure === 'live') {
-        this.env.emitSnapshot()
-        return { handled: true, reason: 'dispatched', requestId }
-      }
-      if (outcomeAfterDispatchFailure === 'settled') {
-        return { handled: true, reason: 'already_settled', requestId }
-      }
-      await this.transitionTerminal(requestId, 'failed', () => ({
-        errorMessage: dispatchRes.error ?? 'Dispatch to Orca Bot failed'
-      }))
-      return { handled: true, reason: 'dispatch_failed', requestId }
     }
 
     const dispatchedAt = this.env.now()
@@ -529,7 +524,9 @@ export class RequestEngine {
   }
 
   async handleTimeout(requestId: string): Promise<boolean> {
+    if (this.disposed) return false
     await this.env.store.load()
+    if (this.disposed) return false
     if (this.preparingRequestIds.has(requestId)) {
       this.scheduleTimeout(requestId, PREPARING_TIMEOUT_RETRY_MS)
       return false
@@ -574,40 +571,46 @@ export class RequestEngine {
     outcome: 'completed' | 'failed' | 'timeout',
     detail: (existing: BridgeRequestRecord) => { finalAnswer?: string; errorMessage?: string }
   ): Promise<CallbackOutcome> {
-    return this.withRequestLock(requestId, async (): Promise<CallbackOutcome> => {
-      const existing = this.env.store.getRequest(requestId)
-      if (!existing || existing.kind === 'notify') {
-        return { ok: false, code: 'not_found', message: `Unknown request_id: ${requestId}` }
-      }
-      if (existing.outcome === 'timeout' && outcome !== 'timeout' && !existing.deliveredLate) {
-        return deliverLateResult(this.deliveryEnv(), this.lateDeliveries, existing, outcome, detail(existing))
-      }
-      if (existing.status === 'posted' || existing.outcome) return alreadySettledOutcome(existing)
+    return this.withRequestLock(requestId, () => this.transitionTerminalLocked(requestId, outcome, detail))
+  }
 
-      const completedAt = this.env.now()
-      const { finalAnswer, errorMessage } = detail(existing)
-      const staged = await this.env.store.updateRequest(requestId, (cur) => ({
-        ...cur,
-        status: outcome,
-        outcome,
-        finalAnswer: finalAnswer ?? cur.finalAnswer,
-        errorMessage: errorMessage ?? cur.errorMessage,
-        completedAt,
-        updatedAt: completedAt
-      }))
-      if (!staged) return { ok: false, code: 'not_found', message: `Unknown request_id: ${requestId}` }
-      this.clearTimer(requestId)
+  private async transitionTerminalLocked(
+    requestId: string,
+    outcome: 'completed' | 'failed' | 'timeout',
+    detail: (existing: BridgeRequestRecord) => { finalAnswer?: string; errorMessage?: string }
+  ): Promise<CallbackOutcome> {
+    const existing = this.env.store.getRequest(requestId)
+    if (!existing || existing.kind === 'notify') {
+      return { ok: false, code: 'not_found', message: `Unknown request_id: ${requestId}` }
+    }
+    if (existing.outcome === 'timeout' && outcome !== 'timeout' && !existing.deliveredLate) {
+      return deliverLateResult(this.deliveryEnv(), this.lateDeliveries, existing, outcome, detail(existing))
+    }
+    if (existing.status === 'posted' || existing.outcome) return alreadySettledOutcome(existing)
 
-      if (outcome === 'timeout' || outcome === 'failed') {
-        this.env.onNotify?.(
-          `Feishu Bots 请求${outcome === 'timeout' ? '超时' : '失败'}`,
-          `${staged.requestId}: ${staged.errorMessage ?? ''}`.slice(0, 140)
-        )
-      }
-      const result = await deliverTerminalCard(this.deliveryEnv(), staged)
-      this.env.emitSnapshot()
-      return result
-    })
+    const completedAt = this.env.now()
+    const { finalAnswer, errorMessage } = detail(existing)
+    const staged = await this.env.store.updateRequest(requestId, (cur) => ({
+      ...cur,
+      status: outcome,
+      outcome,
+      finalAnswer: finalAnswer ?? cur.finalAnswer,
+      errorMessage: errorMessage ?? cur.errorMessage,
+      completedAt,
+      updatedAt: completedAt
+    }))
+    if (!staged) return { ok: false, code: 'not_found', message: `Unknown request_id: ${requestId}` }
+    this.clearTimer(requestId)
+
+    if (outcome === 'timeout' || outcome === 'failed') {
+      this.env.onNotify?.(
+        `Feishu Bots 请求${outcome === 'timeout' ? '超时' : '失败'}`,
+        `${staged.requestId}: ${staged.errorMessage ?? ''}`.slice(0, 140)
+      )
+    }
+    const result = await deliverTerminalCard(this.deliveryEnv(), staged)
+    this.env.emitSnapshot()
+    return result
   }
 
   private isSettled(requestId: string): boolean {
@@ -625,6 +628,7 @@ export class RequestEngine {
 
   private scheduleTimeout(requestId: string, delayMs: number): void {
     this.clearTimer(requestId)
+    if (this.disposed) return
     const timer = setTimeout(() => {
       this.timers.delete(requestId)
       void this.handleTimeout(requestId).catch((err) => {

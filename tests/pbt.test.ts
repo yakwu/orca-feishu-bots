@@ -1597,6 +1597,43 @@ describe('PBT Suite (P1–P11): 15 Historical Bugs + 10 Audit Counterexamples', 
     assert.equal(ce9Mgr.hasRuntime(ce9Bot.id), false)
     await ce9Mgr.dispose()
 
+    // CE-9: Concurrent updateBot({ deferConnect: true }) while connectBot awaits secrets.get MUST NOT connect stale client
+    let releaseGet2!: () => void
+    const getPaused2 = new Promise<void>((r) => { releaseGet2 = r })
+    let enteredGet2!: () => void
+    const waitEntered2 = new Promise<void>((r) => { enteredGet2 = r })
+    const ce9UpdSecrets = new MemorySecrets()
+    const ce9UpdStore = new BridgeStore(new MemoryStorage())
+    const ce9UpdMgr = new BotManager({
+      store: ce9UpdStore,
+      secrets: ce9UpdSecrets,
+      dispatcher: { dispatch: async () => ({ accepted: true }) },
+      getSettings: () => ({ ...DEFAULT_GLOBAL_SETTINGS, autoConnect: false }),
+      clientFactory: () => new MockFeishuClient()
+    })
+    const ce9UpdBot = await ce9UpdMgr.createBot({
+      name: 'UpdateRace',
+      appId: 'cli_u1',
+      appSecret: 'sec_u1',
+      targetBot: 'UBot',
+      autoConnect: false
+    })
+    ce9UpdSecrets.onGet = async () => {
+      enteredGet2()
+      await getPaused2
+    }
+    const updConnectP = ce9UpdMgr.connectBot(ce9UpdBot.id)
+    await waitEntered2
+    const updP = ce9UpdMgr.updateBot(
+      { botId: ce9UpdBot.id, appId: 'cli_u2', appSecret: 'sec_u2' },
+      { deferConnect: true }
+    )
+    releaseGet2()
+    await Promise.all([updConnectP, updP])
+    assert.equal(ce9UpdStore.getBot(ce9UpdBot.id)?.appId, 'cli_u2')
+    assert.equal(ce9UpdMgr.hasRuntime(ce9UpdBot.id), false)
+    await ce9UpdMgr.dispose()
+
     // CE-6: Offline timeout (status !== 'posted', has progressMessageId) -> late complete before flush patches original card!
     let ce6Clock = 9_000_000
     let ce6NetworkDown = false

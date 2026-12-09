@@ -178,7 +178,12 @@ export class LocalCallbackServer {
   async stop(): Promise<void> {
     const server = this.server, ownedUrl = this.callbackUrl
     this.server = null; this.callbackUrl = null
-    if (server) await new Promise<void>((resolve) => server.close(() => resolve()))
+    if (server) {
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve())
+        server.closeAllConnections?.()
+      })
+    }
     if (this.runtimeFilePath && ownedUrl) {
       try {
         const parsed = JSON.parse(await readFile(this.runtimeFilePath, 'utf8')) as unknown

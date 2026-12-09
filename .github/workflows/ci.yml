@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    name: Verify (Typecheck, Fast Tests, PBT, Replay)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Cache Bun dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Check manifest versions & shell syntax
+        run: |
+          bash -n scripts/install.sh
+          bun -e '
+            const pkg = await Bun.file("package.json").json();
+            const man = await Bun.file("orca-plugin.json").json();
+            if (pkg.version !== man.version) {
+              throw new Error(`Version mismatch: package.json (${pkg.version}) !== orca-plugin.json (${man.version})`);
+            }
+            if (pkg.dependencies && Object.keys(pkg.dependencies).length > 0) {
+              throw new Error("Zero runtime dependencies constraint violated!");
+            }
+            console.log(`Manifest version OK: ${pkg.version}, runtime deps: 0`);
+          '
+
+      - name: Typecheck (standalone CI config)
+        run: bun run typecheck:ci
+
+      - name: Fast unit tests + 11 PBT suites
+        run: bun run test:fast
+
+      - name: Feishu protocol & bridge E2E tests
+        run: bun test --preload ./tests/bun-preload.ts src/feishu/feishu.test.ts src/bridge/e2e.test.ts
+
+      - name: Local Feishu event replay smoke test
+        run: bun run replay
+
+  release:
+    name: Create GitHub Release
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Verify tag matches package.json & orca-plugin.json
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          EXPECTED="${TAG#v}"
+          bun -e '
+            const expected = process.argv[1];
+            const pkg = await Bun.file("package.json").json();
+            const man = await Bun.file("orca-plugin.json").json();
+            if (pkg.version !== expected || man.version !== expected) {
+              throw new Error(`Tag v${expected} does not match package.json (${pkg.version}) / orca-plugin.json (${man.version})`);
+            }
+            console.log(`Tag v${expected} verified.`);
+          ' "$EXPECTED"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --generate-notes

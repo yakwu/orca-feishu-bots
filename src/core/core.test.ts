@@ -161,6 +161,69 @@ describe('BoundedCollection & BridgeStore storage quota', () => {
     const loaded = await col2.load()
     assert.equal(loaded.length, 40)
   })
+
+  test('isolates per-bot dedupe buckets, coalesces intermediate request writes, and reloads cleanly after flush', async () => {
+    const storage = new MemoryStorage()
+    let setCalls = 0
+    const origSet = storage.set.bind(storage)
+    storage.set = async (k, v) => {
+      setCalls++
+      return origSet(k, v)
+    }
+
+    const store = new BridgeStore(storage)
+    await store.claimMessageId('bot_quiet', 'om_keep_1', 100)
+    for (let i = 0; i < 300; i++) {
+      await store.claimMessageId('bot_noisy', `om_spam_${i}`, 200 + i)
+    }
+    assert.equal(store.hasMessageId('bot_quiet', 'om_keep_1'), true)
+
+    await store.saveRequest({
+      requestId: 'req_coal_1',
+      botId: 'bot_quiet',
+      appId: 'cli_q',
+      tenantAppScope: 'https://open.feishu.cn|bot_quiet|cli_q|Bot',
+      conversationKey: 'conv_coal_1',
+      chatId: 'oc_1',
+      chatType: 'p2p',
+      messageId: 'om_keep_1',
+      senderOpenId: 'ou_1',
+      senderName: 'Owner',
+      rawText: 'hi',
+      promptText: 'hi',
+      targetBot: 'Bot',
+      status: 'received',
+      progressHistory: [],
+      createdAt: 100,
+      updatedAt: 100,
+      deadlineAt: 600_100
+    })
+
+    const beforeCoalesced = setCalls
+    await store.updateRequest('req_coal_1', (r) => ({ ...r, status: 'dispatched', updatedAt: 101 }))
+    await store.updateRequest('req_coal_1', (r) => ({
+      ...r,
+      progressHistory: [...r.progressHistory, { at: 102, text: 'step 1' }],
+      updatedAt: 102
+    }))
+    await store.updateRequest('req_coal_1', (r) => ({
+      ...r,
+      progressHistory: [...r.progressHistory, { at: 103, text: 'step 2' }],
+      updatedAt: 103
+    }))
+    // High-frequency intermediate writes are coalesced in RAM (zero immediate disk writes).
+    assert.equal(setCalls, beforeCoalesced)
+
+    await store.flush()
+    assert.ok(setCalls > beforeCoalesced)
+
+    const reloaded = new BridgeStore(storage)
+    await reloaded.load()
+    assert.equal(reloaded.hasMessageId('bot_quiet', 'om_keep_1'), true)
+    const rec = reloaded.getRequest('req_coal_1')
+    assert.equal(rec?.status, 'dispatched')
+    assert.equal(rec?.progressHistory.length, 2)
+  })
 })
 
 describe('BotManager: pairing, cross-bot union_id reuse, group modes, timeout late delivery, and notify boundaries', () => {

@@ -1,6 +1,7 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import type { JsonValue } from 'orca/host'
 import { assert, describe, test } from 'orca/testing'
 import type {
@@ -1672,6 +1673,56 @@ describe('v0.2.3 regressions: strict JSON storage writes, saveRequest rollback, 
 
       const cmd = buildMcpToolCommand(synced1, '主理人')
       assert.equal(cmd, `orca bot tools add "bun '${targetFile}'" --name feishu-bots --bot '主理人' --json`)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('resolvePluginDir locates plugin root from bundled <hash>/dist/worker.js (and root worker.js) under unrelated cwd and syncs MCP bridge', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'feishu-bundled-layout-'))
+    try {
+      const pluginRoot = join(dir, '8d4a2c6e923c1e31')
+      const unrelatedCwd = join(dir, 'unrelated-cwd')
+      const stableTarget = join(dir, 'home-orca-feishu-bots', 'mcp-bridge.ts')
+      const realSource = await readFile(join(process.cwd(), 'scripts', 'mcp-bridge.ts'), 'utf8')
+
+      await mkdir(join(pluginRoot, 'dist'), { recursive: true })
+      await mkdir(join(pluginRoot, 'scripts'), { recursive: true })
+      await mkdir(join(pluginRoot, 'src', 'core'), { recursive: true })
+      await mkdir(unrelatedCwd, { recursive: true })
+      await writeFile(join(pluginRoot, 'orca-plugin.json'), JSON.stringify({ id: 'feishu-bots', version: '0.2.3' }), { encoding: 'utf8' })
+      await writeFile(join(pluginRoot, 'scripts', 'mcp-bridge.ts'), realSource, { encoding: 'utf8' })
+      await writeFile(join(pluginRoot, 'dist', 'worker.js'), '// bundled worker\n', { encoding: 'utf8' })
+      await writeFile(join(pluginRoot, 'worker.js'), '// root worker\n', { encoding: 'utf8' })
+      await writeFile(join(pluginRoot, 'src', 'core', 'setup-guide.ts'), '// source module\n', { encoding: 'utf8' })
+
+      const expectedRoot = resolve(pluginRoot)
+      const expectedBridge = join(expectedRoot, 'scripts', 'mcp-bridge.ts')
+
+      // 1. Bundled installed layout: <install>/<hash>/dist/worker.js + non-plugin cwd
+      const fromDist = await resolvePluginDir({
+        moduleUrl: pathToFileURL(join(pluginRoot, 'dist', 'worker.js')).href,
+        cwd: unrelatedCwd
+      })
+      assert.equal(fromDist.pluginDirSource, 'module')
+      assert.equal(fromDist.pluginDir, expectedRoot)
+      assert.equal(fromDist.mcpBridgePath, expectedBridge)
+
+      // 2. Syncs stable MCP bridge from resolved bundled path
+      const synced = await syncStableMcpBridge(fromDist.mcpBridgePath!, stableTarget)
+      assert.equal(synced, resolve(stableTarget))
+      assert.equal(await readFile(stableTarget, 'utf8'), realSource)
+
+      // 3. Root-level worker.js and source src/core/setup-guide.ts layouts also resolve cleanly
+      for (const rel of ['worker.js', join('src', 'core', 'setup-guide.ts')]) {
+        const info = await resolvePluginDir({
+          moduleUrl: pathToFileURL(join(pluginRoot, rel)).href,
+          cwd: unrelatedCwd
+        })
+        assert.equal(info.pluginDirSource, 'module')
+        assert.equal(info.pluginDir, expectedRoot)
+        assert.equal(info.mcpBridgePath, expectedBridge)
+      }
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

@@ -831,15 +831,18 @@ export class BridgeStore {
       const compacted = compactRequest(cloneRequest(record))
       this.indexRequestInMemory(compacted, true)
       if (!this.requestsRootIsV2) this.dirtyRequestsRoot = true
+      const hadDirtyActive = this.dirtyActive
       try {
         // Durable boundary: immediately flush new received/notify record (and complete v1->v2 migration if pending).
         if (compacted.status === 'posted' || this.dirtyHistoryShards.size > 0) await this.flushLocked()
         else await this.flushActiveOnly()
       } catch (err) {
+        const activeFlushed = hadDirtyActive && !this.dirtyActive
         const payloadPersisted = !this.dirtyActive && this.dirtyHistoryShards.size === 0
         const pendingRoot = payloadPersisted && this.dirtyRequestsRoot && !this.requestsRootIsV2
         this.restoreRequestState(snap)
         if (pendingRoot) this.dirtyRequestsRoot = true
+        else if (activeFlushed) this.dirtyActive = true
         throw err
       }
       return cloneRequest(compacted)

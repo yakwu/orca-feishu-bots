@@ -433,13 +433,15 @@ describe('PBT Suite (P1–P11): 15 Historical Bugs + 10 Audit Counterexamples', 
     fc.assert(
       fc.property(fc.array(arbBotWithOwner, { minLength: 1, maxLength: 6 }), (rawList) => {
         const seenAppIds = new Set<string>()
+        const seenBotIds = new Set<string>()
         const profiles: BotProfile[] = []
         const owners = new Map<string, OwnerPairingState>()
         const secrets: string[] = []
 
         for (const item of rawList) {
-          if (seenAppIds.has(item.appId)) continue
+          if (seenAppIds.has(item.appId) || seenBotIds.has(item.id)) continue
           seenAppIds.add(item.appId)
+          seenBotIds.add(item.id)
           secrets.push(item.appSecret)
 
           const seenRouteLower = new Set<string>()

@@ -45,6 +45,10 @@ export type { IncomingResult } from './request-engine'
 const IDLE_REGISTRATION: RegistrationSnapshot = { state: 'idle' }
 const UNRESOLVED_SETUP: SetupSnapshot = { pluginDir: null, mcpBridgePath: null, pluginDirSource: 'unresolved' }
 const INVALID_TARGET_BOT_MSG = '绑定 Orca Bot 名称格式无效（不能为空、不能以 # 开头、不能包含 = 或换行符）'
+const STARTUP_USAGE_REFRESH_DELAY_MS = 1_500
+const STALE_FAILED_RETRY_SKIP_MS = 15 * 60_000
+const STALE_PENDING_RETRY_SKIP_MS = 30 * 60_000
+const PENDING_RECHECK_GRACE_MS = 2 * 60_000
 
 export interface SecretStore {
   get(key: string): Promise<string | null>
@@ -104,6 +108,7 @@ export class BotManager {
   private readonly engine: RequestEngine
   private disposed = false
   private snapshotTimer: ReturnType<typeof setTimeout> | null = null
+  private startupUsageTimer: ReturnType<typeof setTimeout> | null = null
   private lastSnapshotEmitAt = 0
   private readonly snapshotThrottleMs = 40
 
@@ -136,14 +141,20 @@ export class BotManager {
     }
     this.emitSnapshot({ immediate: true })
     if (this.usageTracker) {
-      // Async background attribution for recent unattributed/partial requests.
-      void this.refreshUsage({ windowHours: 24 }).catch((err) => this.log(`startup usage refresh skipped: ${errText(err)}`))
+      // Defer background attribution slightly so startup WS connect & panel paint stay responsive.
+      this.startupUsageTimer = unrefTimer(setTimeout(() => {
+        this.startupUsageTimer = null
+        if (this.disposed) return
+        void this.refreshUsageInternal({ windowHours: 24, isStartup: true })
+          .catch((err) => this.log(`startup usage refresh skipped: ${errText(err)}`))
+      }, STARTUP_USAGE_REFRESH_DELAY_MS))
     }
   }
 
   async dispose(): Promise<void> {
     this.disposed = true
     if (this.snapshotTimer) { clearTimeout(this.snapshotTimer); this.snapshotTimer = null }
+    if (this.startupUsageTimer) { clearTimeout(this.startupUsageTimer); this.startupUsageTimer = null }
     for (const id of new Set([...this.runtimes.keys(), ...this.connectGeneration.keys()])) this.bumpBotGeneration(id)
     this.engine.dispose()
     const stops = Array.from(this.runtimes.values()).map((rt) => rt.client.stop().catch(() => undefined))
@@ -524,7 +535,7 @@ export class BotManager {
       .finally(() => { this.attributingIds.delete(requestId) })
   }
 
-  private async attributeSingleRequest(requestId: string): Promise<boolean> {
+  private async attributeSingleRequest(requestId: string, opts?: { skipFallbackScan?: boolean }): Promise<boolean> {
     if (!this.usageTracker || this.disposed) return false
     const rec = this.store.getRequest(requestId)
     if (!rec || rec.kind === 'notify') return false
@@ -534,19 +545,34 @@ export class BotManager {
       createdAt: rec.createdAt,
       completedAt: rec.completedAt,
       postedAt: rec.postedAt,
-      status: rec.status
+      status: rec.status,
+      previousAttributedAt: rec.usage?.attributedAt,
+      skipFallbackScan: opts?.skipFallbackScan
     })
     if (this.disposed) return false
-    const prev = rec.usage
+    const latestPrev = this.store.getRequest(requestId)?.usage ?? rec.usage
+    // Guard against regressing already-attributed non-zero usage back to pending/zero (e.g. log rotation/lock).
+    if (latestPrev && latestPrev.total.total > 0 && (nextUsage.status === 'pending' || nextUsage.total.total === 0)) {
+      return false
+    }
     const changed =
-      !prev ||
-      prev.total.total !== nextUsage.total.total ||
-      prev.downstream.total !== nextUsage.downstream.total ||
-      prev.costUsd !== nextUsage.costUsd ||
-      prev.status !== nextUsage.status ||
-      (prev.unattributedCount ?? 0) !== (nextUsage.unattributedCount ?? 0)
+      !latestPrev ||
+      latestPrev.total.total !== nextUsage.total.total ||
+      latestPrev.downstream.total !== nextUsage.downstream.total ||
+      latestPrev.costUsd !== nextUsage.costUsd ||
+      latestPrev.status !== nextUsage.status ||
+      (latestPrev.unattributedCount ?? 0) !== (nextUsage.unattributedCount ?? 0)
     if (!changed && nextUsage.status === 'pending') return false
-    await this.store.updateRequest(requestId, (cur) => ({ ...cur, usage: nextUsage }))
+    let applied = false
+    await this.store.updateRequest(requestId, (cur) => {
+      const existing = cur.usage
+      if (existing && existing.total.total > 0 && (nextUsage.status === 'pending' || nextUsage.total.total === 0)) {
+        return cur
+      }
+      applied = true
+      return { ...cur, usage: nextUsage }
+    })
+    if (!applied) return false
     if (changed) this.emitSnapshot()
     return changed
   }
@@ -568,9 +594,14 @@ export class BotManager {
   }
 
   async refreshUsage(input?: { windowHours?: number }): Promise<UsageRefreshResult> {
+    return this.refreshUsageInternal({ windowHours: input?.windowHours, isStartup: false })
+  }
+
+  private async refreshUsageInternal(input: { windowHours?: number; isStartup: boolean }): Promise<UsageRefreshResult> {
     await this.store.load()
-    const windowHours = Math.max(1, Math.min(168, input?.windowHours ?? 24))
-    const cutoff = this.now() - windowHours * 3_600_000
+    const windowHours = Math.max(1, Math.min(168, input.windowHours ?? 24))
+    const now = this.now()
+    const cutoff = now - windowHours * 3_600_000
     let scanned = 0
     let updated = 0
 
@@ -578,13 +609,36 @@ export class BotManager {
       this.usageTracker.clearCache()
       const candidates = this.store.listAllRequests().filter((r) => {
         if (r.kind === 'notify' || r.createdAt < cutoff) return false
+        const settledAt = r.postedAt ?? r.completedAt ?? r.updatedAt ?? r.createdAt
+        const ageSinceSettled = now - settledAt
+        const isFailed = r.status === 'failed' || r.status === 'timeout'
+        const isEmptyPending = r.usage?.status === 'pending' && r.usage.total.total === 0
+
+        if (input.isStartup) {
+          // On startup, skip stale failed/timeout or already-checked unpersisted requests to avoid repeated fallback scans.
+          if (isFailed && ageSinceSettled >= STALE_FAILED_RETRY_SKIP_MS && (!r.usage || isEmptyPending)) return false
+          if (
+            isEmptyPending &&
+            (ageSinceSettled >= STALE_PENDING_RETRY_SKIP_MS || r.usage!.attributedAt >= settledAt + PENDING_RECHECK_GRACE_MS)
+          ) {
+            return false
+          }
+        }
+
         if (!r.usage) return true
         if (r.usage.status !== 'final') return true
         if ((r.usage.nodes?.length ?? 0) > 1 || r.usage.downstream.total > 0 || (r.usage.unattributedCount ?? 0) > 0) return true
         return false
       })
       scanned = candidates.length
-      const results = await Promise.allSettled(candidates.map((c) => this.attributeSingleRequest(c.requestId)))
+      const results = await Promise.allSettled(
+        candidates.map((c) => {
+          const settledAt = c.postedAt ?? c.completedAt ?? c.updatedAt ?? c.createdAt
+          const isFailed = c.status === 'failed' || c.status === 'timeout'
+          const skipFallbackScan = input.isStartup && isFailed && now - settledAt >= STALE_FAILED_RETRY_SKIP_MS
+          return this.attributeSingleRequest(c.requestId, { skipFallbackScan })
+        })
+      )
       for (const r of results) {
         if (r.status === 'fulfilled' && r.value) updated++
       }

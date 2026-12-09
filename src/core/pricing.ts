@@ -368,11 +368,11 @@ export function normalizeModelName(raw: string): string {
         changed = true
       }
     }
-    // Also strip arbitrary proxy prefix before a recognized family name.
+    // Also strip arbitrary proxy prefix before a recognized family name (including bare o1/o3/o4).
     const slashIdx = s.indexOf('/')
     if (slashIdx > 0) {
       const rest = s.slice(slashIdx + 1)
-      if (/^(claude|gpt|o[134]|gemini)[-.]/.test(rest)) {
+      if (/^(?:(?:claude|gpt|gemini)[-.]|o[134](?:$|[-.:@]))/.test(rest)) {
         s = rest
         changed = true
       }

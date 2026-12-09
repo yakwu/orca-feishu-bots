@@ -537,7 +537,10 @@ export function cancelEditMode(): void {
 
 // --- Activity Feed Query, Usage Report & Storage Maintenance Actions ---
 
+let requestQuerySeq = 0
+
 export async function queryRequestsPage(opts: { append?: boolean } = {}): Promise<void> {
+  const seq = ++requestQuerySeq
   const filter = read(requestFilterAtom)
   const prev = read(requestQueryResultAtom)
   const offset = opts.append && prev ? prev.items.length : 0
@@ -553,6 +556,7 @@ export async function queryRequestsPage(opts: { append?: boolean } = {}): Promis
       offset,
       limit: PAGE_SIZE
     })
+    if (seq !== requestQuerySeq) return
     if (opts.append && prev) {
       set(requestQueryResultAtom, {
         ...res,
@@ -562,10 +566,11 @@ export async function queryRequestsPage(opts: { append?: boolean } = {}): Promis
       set(requestQueryResultAtom, res)
     }
   } catch {
+    if (seq !== requestQuerySeq) return
     const snap = read(snapshotAtom)
     if (snap) set(requestQueryResultAtom, fallbackFilterSnapshotRequests(snap, filter))
   } finally {
-    set(requestQueryLoadingAtom, false)
+    if (seq === requestQuerySeq) set(requestQueryLoadingAtom, false)
   }
 }
 
@@ -705,6 +710,7 @@ export async function submitUpdateBot(botId: string): Promise<void> {
         ...(d.appSecret.trim() ? { appSecret: d.appSecret.trim() } : {}),
         domain: d.domain, targetBot, ...webhookField,
         ...(d.clearFastWebhook ? { fastWebhookUrl: '' } : d.fastWebhookUrl?.trim() ? { fastWebhookUrl: d.fastWebhookUrl.trim() } : {}),
+        ...(d.clearBotRoutes ? { botRoutes: '' } : d.botRoutes.trim() ? { botRoutes: d.botRoutes.trim() } : {}),
         allowedChatIds: d.allowedChatIds, allowGroupPrefixWithoutMention: d.allowGroupPrefixWithoutMention,
         groupReplyMode: d.groupReplyMode, sessionMode: d.sessionMode ?? DEFAULT_SESSION_MODE, autoConnect: d.autoConnect
       }),

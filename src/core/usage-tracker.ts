@@ -33,6 +33,11 @@ export interface UsageTrackerOptions {
   maxDepth?: number
   maxNodes?: number
   concurrency?: number
+  maxRecentSessionsQuery?: number
+  maxCandidateSessions?: number
+  maxFallbackFiles?: number
+  maxFallbackFileBytes?: number
+  sessionCacheTtlMs?: number
   now?: () => number
   log?: (msg: string) => void
 }
@@ -44,6 +49,8 @@ export interface UsageAttributionTarget {
   completedAt?: number
   postedAt?: number
   status?: BridgeRequestRecord['status']
+  previousAttributedAt?: number
+  skipFallbackScan?: boolean
 }
 
 interface ReadOnlyDb {
@@ -68,8 +75,17 @@ interface ParsedTurnResult {
   found: boolean
   turnStartMs: number
   turnEndMs: number
+  hasPrevTurn?: boolean
+  prevTurnEndMs?: number | null
+  nextTurnStartMs?: number | null
   byModel: Map<string, TokenCounts>
   subagentNodes: RawAttributedNode[]
+}
+
+interface TurnAttributionWindow {
+  windowStartMs: number
+  windowEndMs: number
+  strictUpperBound: boolean
 }
 
 interface RawAttributedNode {
@@ -85,11 +101,53 @@ interface RawAttributedNode {
 const DEFAULT_MAX_DEPTH = 6
 const DEFAULT_MAX_NODES = 12
 const DEFAULT_CONCURRENCY = 3
-const INDEX_CACHE_TTL_MS = 5_000
+const INDEX_CACHE_TTL_MS = 60_000
+const DEFAULT_MAX_RECENT_SESSIONS_QUERY = 250
+const DEFAULT_MAX_CANDIDATE_SESSIONS = 40
+const DEFAULT_MAX_FALLBACK_FILES = 24
+const DEFAULT_MAX_FALLBACK_FILE_BYTES = 16 * 1024 * 1024
+const MAX_SESSION_META_CACHE_ENTRIES = 512
+const CANDIDATE_WINDOW_MARGIN_MS = 10 * 60_000
+const FALLBACK_MTIME_BEFORE_MARGIN_MS = 5 * 60_000
+const FALLBACK_MTIME_AFTER_WINDOW_MS = 24 * 3_600_000
+const STALE_FAILED_FALLBACK_SKIP_MS = 15 * 60_000
+const STALE_UNPERSISTED_FALLBACK_SKIP_MS = 30 * 60_000
+const FIRST_TURN_LEFT_TOLERANCE_MS = 2_000
+const LAST_TURN_RIGHT_TOLERANCE_MS = 60_000
 const SESSION_HANDLE_PREFIX = 'orca_session_id:'
 const STRUCTURED_PREFIX = 'structured:'
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi
 const REQ_ID_RE = /\breq_[0-9a-f-]{8,}\b/i
+
+function computeTurnAttributionWindow(params: {
+  turnStartMs: number
+  turnEndMs: number
+  hasPrevTurn?: boolean
+  nextTurnStartMs?: number | null
+}): TurnAttributionWindow {
+  const windowStartMs = params.hasPrevTurn
+    ? params.turnStartMs
+    : Math.max(0, params.turnStartMs - FIRST_TURN_LEFT_TOLERANCE_MS)
+  const hasExplicitNextTurn = typeof params.nextTurnStartMs === 'number' && params.nextTurnStartMs > 0
+  if (hasExplicitNextTurn) {
+    return {
+      windowStartMs,
+      windowEndMs: params.nextTurnStartMs!,
+      strictUpperBound: true
+    }
+  }
+  return {
+    windowStartMs,
+    windowEndMs: Math.max(params.turnEndMs, params.turnStartMs) + LAST_TURN_RIGHT_TOLERANCE_MS,
+    strictUpperBound: false
+  }
+}
+
+function isTimestampInWindow(tsMs: number, win: TurnAttributionWindow): boolean {
+  if (!tsMs) return true
+  if (tsMs < win.windowStartMs) return false
+  return win.strictUpperBound ? tsMs < win.windowEndMs : tsMs <= win.windowEndMs
+}
 
 export function defaultOrcaAppDataDir(): string {
   const platform = process.platform
@@ -166,6 +224,7 @@ async function openReadOnlySqlite(dbPath: string): Promise<ReadOnlyDb | null> {
     try {
       const mod = await import('bun:sqlite')
       const db = new mod.Database(dbPath, { readonly: true, create: false })
+      try { db.exec('PRAGMA busy_timeout = 1000') } catch { /* ignore */ }
       return {
         all: (sql, ...params) => db.query(sql).all(...params),
         get: (sql, ...params) => db.query(sql).get(...params),
@@ -194,6 +253,14 @@ function safeQueryAll(db: ReadOnlyDb, sql: string, ...params: unknown[]): Record
     return db.all(sql, ...params)
   } catch {
     return []
+  }
+}
+
+function safeQueryGet(db: ReadOnlyDb, sql: string, ...params: unknown[]): Record<string, unknown> | undefined {
+  try {
+    return db.get(sql, ...params)
+  } catch {
+    return undefined
   }
 }
 
@@ -298,6 +365,9 @@ export async function parseClaudeSessionLog(
   let endLine = lines.length
   let turnStartMs = options.fallbackTimeMs ?? 0
   let turnEndMs = options.fallbackTimeMs ?? 0
+  let hasPrevTurn = false
+  let prevTurnEndMs: number | null = null
+  let nextTurnStartMs: number | null = null
 
   if (marker) {
     let matchedLine = -1
@@ -316,6 +386,22 @@ export async function parseClaudeSessionLog(
       return { found: false, turnStartMs, turnEndMs, byModel: new Map(), subagentNodes: [] }
     }
     startLine = matchedLine
+    if (matchedLine > 0) {
+      for (let i = matchedLine - 1; i >= 0; i--) {
+        const obj = safeParseJsonLine(lines[i])
+        if (!obj) continue
+        if (prevTurnEndMs === null) {
+          const ts = parseTimestampMs(obj.timestamp)
+          if (ts !== null) prevTurnEndMs = ts
+        }
+        const { isRealUserPrompt } = extractTextFromClaudeUserMessage(obj)
+        if (isRealUserPrompt) {
+          hasPrevTurn = true
+          break
+        }
+      }
+      if (!hasPrevTurn) prevTurnEndMs = null
+    }
     for (let i = matchedLine + 1; i < lines.length; i++) {
       const obj = safeParseJsonLine(lines[i])
       if (!obj) continue
@@ -323,7 +409,11 @@ export async function parseClaudeSessionLog(
       if (isRealUserPrompt && !text.includes(marker)) {
         // Stop at the next user prompt turn.
         endLine = i
-        turnEndMs = parseTimestampMs(obj.timestamp) ?? turnEndMs
+        const nextTs = parseTimestampMs(obj.timestamp)
+        if (nextTs !== null) {
+          nextTurnStartMs = nextTs
+          turnEndMs = nextTs
+        }
         break
       }
     }
@@ -382,13 +472,16 @@ export async function parseClaudeSessionLog(
           includeSubagents: false
         })
         if (parsed.byModel.size === 0) continue
-        // When slicing a single turn, only attribute subagents active within that turn's time window.
+        // When slicing a single turn, attribute subagents strictly by creation time within the turn window.
         if (marker && turnStartMs > 0) {
           const subStart = parsed.turnStartMs
-          const subEnd = parsed.turnEndMs || subStart
-          const winStart = turnStartMs - 5_000
-          const winEnd = (endLine < lines.length ? turnEndMs : Math.max(turnEndMs, turnStartMs)) + 60_000
-          if (subStart > 0 && (subEnd < winStart || subStart > winEnd)) continue
+          const win = computeTurnAttributionWindow({
+            turnStartMs,
+            turnEndMs,
+            hasPrevTurn,
+            nextTurnStartMs
+          })
+          if (subStart > 0 && !isTimestampInWindow(subStart, win)) continue
         }
         subagentNodes.push({
           role: 'subagent',
@@ -402,7 +495,7 @@ export async function parseClaudeSessionLog(
     }
   }
 
-  return { found: true, turnStartMs, turnEndMs, byModel, subagentNodes }
+  return { found: true, turnStartMs, turnEndMs, hasPrevTurn, prevTurnEndMs, nextTurnStartMs, byModel, subagentNodes }
 }
 
 /**
@@ -440,6 +533,9 @@ export async function parseAntigravitySessionLog(
   let endLine = lines.length
   let turnStartMs = options.fallbackTimeMs ?? 0
   let turnEndMs = options.fallbackTimeMs ?? 0
+  let hasPrevTurn = false
+  let prevTurnEndMs: number | null = null
+  let nextTurnStartMs: number | null = null
 
   const isUserStep = (obj: Record<string, unknown>): boolean =>
     obj.type === 'USER_INPUT' || obj.type === 'USER_MESSAGE'
@@ -460,12 +556,31 @@ export async function parseAntigravitySessionLog(
       return { found: false, turnStartMs, turnEndMs, byModel: new Map(), subagentNodes: [] }
     }
     startLine = matchedLine
+    if (matchedLine > 0) {
+      for (let i = matchedLine - 1; i >= 0; i--) {
+        const obj = safeParseJsonLine(lines[i])
+        if (!obj) continue
+        if (prevTurnEndMs === null) {
+          const ts = parseTimestampMs(obj.created_at ?? obj.timestamp)
+          if (ts !== null) prevTurnEndMs = ts
+        }
+        if (isUserStep(obj)) {
+          hasPrevTurn = true
+          break
+        }
+      }
+      if (!hasPrevTurn) prevTurnEndMs = null
+    }
     for (let i = matchedLine + 1; i < lines.length; i++) {
       const obj = safeParseJsonLine(lines[i])
       if (!obj) continue
       if (isUserStep(obj) && !lines[i].includes(marker)) {
         endLine = i
-        turnEndMs = parseTimestampMs(obj.created_at ?? obj.timestamp) ?? turnEndMs
+        const nextTs = parseTimestampMs(obj.created_at ?? obj.timestamp)
+        if (nextTs !== null) {
+          nextTurnStartMs = nextTs
+          turnEndMs = nextTs
+        }
         break
       }
     }
@@ -476,7 +591,37 @@ export async function parseAntigravitySessionLog(
   let firstTs = 0
   let lastTs = 0
   const invokedSubagentIds = new Set<string>()
-  let sawInvokeSubagent = false
+  const pendingInvokeCallIds = new Set<string>()
+  let pendingInvokeUnnamedCount = 0
+  let pendingResultWindow = 0
+
+  const CONV_ID_RE = /(?:conversationId|conversation_id)[\\"\s:=]+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/gi
+  const collectConvIds = (text: string): number => {
+    let added = 0
+    for (const m of text.matchAll(CONV_ID_RE)) {
+      const id = m[1]
+      if (id && id !== convId && !visited.has(id) && !invokedSubagentIds.has(id)) {
+        invokedSubagentIds.add(id)
+        added++
+      }
+    }
+    return added
+  }
+  const readCallId = (rec: Record<string, unknown>): string | null => {
+    for (const key of ['callId', 'call_id', 'tool_call_id', 'id'] as const) {
+      const v = rec[key]
+      if (typeof v === 'string' && v.trim()) return v.trim()
+    }
+    return null
+  }
+  const readToolName = (rec: Record<string, unknown>): string => {
+    if (typeof rec.tool_name === 'string' && rec.tool_name.trim()) return rec.tool_name.trim()
+    if (typeof rec.name === 'string' && rec.name.trim()) return rec.name.trim()
+    if (isPlainObject(rec.function) && typeof rec.function.name === 'string' && rec.function.name.trim()) {
+      return rec.function.name.trim()
+    }
+    return ''
+  }
 
   for (let i = startLine; i < endLine; i++) {
     const line = lines[i]
@@ -502,15 +647,57 @@ export async function parseAntigravitySessionLog(
           plannerSteps.set(key, { model, tokens })
         }
       }
-      if (line.includes('invoke_subagent')) sawInvokeSubagent = true
+
+      // Reset invoke_subagent tracking on every new PLANNER_RESPONSE so unrelated later tool results cannot leak UUIDs.
+      pendingInvokeCallIds.clear()
+      pendingInvokeUnnamedCount = 0
+      pendingResultWindow = 0
+
+      if (Array.isArray(obj.tool_calls)) {
+        for (const tc of obj.tool_calls) {
+          if (!isPlainObject(tc)) continue
+          if (readToolName(tc) !== 'invoke_subagent') continue
+          const callId = readCallId(tc)
+          if (callId) pendingInvokeCallIds.add(callId)
+          else pendingInvokeUnnamedCount++
+        }
+        if (pendingInvokeUnnamedCount > 0) {
+          pendingResultWindow = obj.tool_calls.length
+        }
+      }
+      continue
     }
 
-    // Collect conversationId references produced by invoke_subagent tool calls/results.
-    if (sawInvokeSubagent || line.includes('invoke_subagent')) {
-      const convMatches = line.matchAll(/(?:conversationId|conversation_id)[\\"\s:=]+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/gi)
-      for (const m of convMatches) {
-        const id = m[1]
-        if (id && id !== convId && !visited.has(id)) invokedSubagentIds.add(id)
+    // Extract child conversationId ONLY from tool results matched by invoke_subagent callId or immediate invoke_subagent step window.
+    if (Array.isArray(obj.tool_results)) {
+      for (const tr of obj.tool_results) {
+        if (!isPlainObject(tr)) continue
+        const trCallId = readCallId(tr)
+        const trName = readToolName(tr)
+        if ((trCallId && pendingInvokeCallIds.has(trCallId)) || trName === 'invoke_subagent') {
+          collectConvIds(JSON.stringify(tr))
+          if (trCallId) pendingInvokeCallIds.delete(trCallId)
+        }
+      }
+      continue
+    }
+
+    const stepCallId = readCallId(obj)
+    const stepToolName = readToolName(obj)
+    if (stepCallId) {
+      if (pendingInvokeCallIds.has(stepCallId)) {
+        collectConvIds(line)
+        pendingInvokeCallIds.delete(stepCallId)
+      }
+    } else if (stepToolName === 'invoke_subagent') {
+      collectConvIds(line)
+    } else if (stepToolName) {
+      if (pendingResultWindow > 0) pendingResultWindow--
+    } else if (pendingInvokeUnnamedCount > 0 && pendingResultWindow > 0) {
+      pendingResultWindow--
+      const added = collectConvIds(line)
+      if (added > 0) {
+        pendingInvokeUnnamedCount = Math.max(0, pendingInvokeUnnamedCount - added)
       }
     }
   }
@@ -555,7 +742,7 @@ export async function parseAntigravitySessionLog(
     }
   }
 
-  return { found: true, turnStartMs, turnEndMs, byModel, subagentNodes }
+  return { found: true, turnStartMs, turnEndMs, hasPrevTurn, prevTurnEndMs, nextTurnStartMs, byModel, subagentNodes }
 }
 
 async function resolveAgyTranscriptPath(
@@ -634,6 +821,9 @@ export async function parseCodexSessionLog(
   let endLine = lines.length
   let turnStartMs = options.fallbackTimeMs ?? 0
   let turnEndMs = options.fallbackTimeMs ?? 0
+  let hasPrevTurn = false
+  let prevTurnEndMs: number | null = null
+  let nextTurnStartMs: number | null = null
 
   if (marker) {
     let matchedLine = -1
@@ -651,12 +841,31 @@ export async function parseCodexSessionLog(
       return { found: false, turnStartMs, turnEndMs, byModel: new Map(), subagentNodes: [] }
     }
     startLine = matchedLine
+    if (matchedLine > 0) {
+      for (let i = matchedLine - 1; i >= 0; i--) {
+        const obj = safeParseJsonLine(lines[i])
+        if (!obj) continue
+        if (prevTurnEndMs === null) {
+          const ts = parseTimestampMs(obj.timestamp)
+          if (ts !== null) prevTurnEndMs = ts
+        }
+        if (isCodexUserLine(obj)) {
+          hasPrevTurn = true
+          break
+        }
+      }
+      if (!hasPrevTurn) prevTurnEndMs = null
+    }
     for (let i = matchedLine + 1; i < lines.length; i++) {
       const obj = safeParseJsonLine(lines[i])
       if (!obj) continue
       if (isCodexUserLine(obj) && !lines[i].includes(marker)) {
         endLine = i
-        turnEndMs = parseTimestampMs(obj.timestamp) ?? turnEndMs
+        const nextTs = parseTimestampMs(obj.timestamp)
+        if (nextTs !== null) {
+          nextTurnStartMs = nextTs
+          turnEndMs = nextTs
+        }
         break
       }
     }
@@ -732,7 +941,7 @@ export async function parseCodexSessionLog(
     turnEndMs = lastTs || turnStartMs
   }
 
-  return { found: true, turnStartMs, turnEndMs, byModel, subagentNodes: [] }
+  return { found: true, turnStartMs, turnEndMs, hasPrevTurn, prevTurnEndMs, nextTurnStartMs, byModel, subagentNodes: [] }
 }
 
 async function listFilesRecursive(dir: string, predicate: (fileName: string) => boolean, maxDepth = 4): Promise<string[]> {
@@ -777,6 +986,86 @@ function createSemaphore(limit: number) {
   }
 }
 
+const AGENT_SESSION_META_SELECT = `
+  r.session_id AS session_id,
+  COALESCE(
+    NULLIF(TRIM(r.adopted_native_id), ''),
+    CASE WHEN json_valid(r.record_json) THEN COALESCE(
+      json_extract(r.record_json, '$.providerHandleChain[#-1].handle.nativeId'),
+      json_extract(r.record_json, '$.providerHandleChain[#-1].handle.sessionId'),
+      json_extract(r.record_json, '$.providerHandleChain[#-1].handle.threadId')
+    ) END
+  ) AS adopted_native_id,
+  CASE WHEN json_valid(r.record_json) THEN json_extract(r.record_json, '$.provider') END AS provider,
+  CASE WHEN json_valid(r.record_json) THEN json_extract(r.record_json, '$.accountHome.path') END AS account_home_path,
+  CASE WHEN json_valid(r.record_json) THEN json_extract(r.record_json, '$.options.model') END AS model,
+  CASE WHEN json_valid(r.record_json) THEN json_extract(r.record_json, '$.location.workspaceId') END AS workspace_id,
+  CASE WHEN json_valid(r.record_json) THEN json_extract(r.record_json, '$.location.executionHostId') END AS execution_host_id,
+  CASE WHEN json_valid(r.record_json) THEN json_extract(r.record_json, '$.createdAt') END AS created_at,
+  CASE WHEN json_valid(r.record_json) THEN json_extract(r.record_json, '$.updatedAt') END AS updated_at
+`
+
+function rowToAgentSessionMeta(row: Record<string, unknown> | undefined): AgentSessionMeta | null {
+  if (!row) return null
+  const sessionId = typeof row.session_id === 'string' ? row.session_id.trim() : ''
+  if (!sessionId) return null
+  const adoptedNativeId = typeof row.adopted_native_id === 'string' && row.adopted_native_id.trim()
+    ? row.adopted_native_id.trim()
+    : null
+  return {
+    sessionId,
+    provider: typeof row.provider === 'string' ? row.provider.trim().toLowerCase() : '',
+    adoptedNativeId,
+    accountHomePath: typeof row.account_home_path === 'string' && row.account_home_path.trim() ? row.account_home_path.trim() : null,
+    model: typeof row.model === 'string' && row.model.trim() ? row.model.trim() : null,
+    workspaceId: typeof row.workspace_id === 'string' && row.workspace_id.trim() ? row.workspace_id.trim() : null,
+    executionHostId: typeof row.execution_host_id === 'string' && row.execution_host_id.trim() ? row.execution_host_id.trim() : 'local',
+    createdAt: parseTimestampMs(row.created_at) ?? 0,
+    updatedAt: parseTimestampMs(row.updated_at) ?? 0
+  }
+}
+
+async function collectBoundedFallbackFiles(params: {
+  dir: string
+  provider: string
+  predicate: (fileName: string) => boolean
+  maxDepth: number
+  checkedPaths: ReadonlySet<string>
+  minMtimeMs: number
+  maxMtimeMs: number
+  maxFileBytes: number
+}): Promise<Array<{ provider: string; path: string; mtimeMs: number; size: number }>> {
+  const results: Array<{ provider: string; path: string; mtimeMs: number; size: number }> = []
+  async function walk(current: string, depth: number): Promise<void> {
+    if (depth > params.maxDepth) return
+    let entries
+    try {
+      entries = await readdir(current, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      const full = join(current, entry.name)
+      if (entry.isDirectory()) {
+        if (entry.name === 'subagents' || entry.name === 'node_modules') continue
+        await walk(full, depth + 1)
+      } else if (entry.isFile() && params.predicate(entry.name)) {
+        if (params.checkedPaths.has(full)) continue
+        try {
+          const st = await stat(full)
+          if (!st.isFile() || st.size <= 0 || st.size > params.maxFileBytes) continue
+          if (st.mtimeMs < params.minMtimeMs || st.mtimeMs > params.maxMtimeMs) continue
+          results.push({ provider: params.provider, path: full, mtimeMs: st.mtimeMs, size: st.size })
+        } catch {
+          // ignore vanished/unreadable files
+        }
+      }
+    }
+  }
+  await walk(params.dir, 0)
+  return results
+}
+
 export class UsageTracker {
   private readonly orcaAppDataDir: string
   private readonly orcaBotsDir: string
@@ -785,11 +1074,17 @@ export class UsageTracker {
   private readonly agySessionsDir: string
   private readonly maxDepth: number
   private readonly maxNodes: number
+  private readonly maxRecentSessionsQuery: number
+  private readonly maxCandidateSessions: number
+  private readonly maxFallbackFiles: number
+  private readonly maxFallbackFileBytes: number
+  private readonly sessionCacheTtlMs: number
   private readonly now: () => number
   private readonly log: (msg: string) => void
   private readonly runLimited: <T>(fn: () => Promise<T>) => Promise<T>
 
-  private sessionCache: { loadedAt: number; byId: Map<string, AgentSessionMeta> } | null = null
+  private sessionMetaCache = new Map<string, { meta: AgentSessionMeta | null; loadedAt: number }>()
+  private recentSessionsCache: { loadedAt: number; minUpdatedAt: number; sessions: AgentSessionMeta[] } | null = null
   private botDirByNameCache: { loadedAt: number; map: Map<string, { dirName: string; agent?: string }> } | null = null
   private nativePathCache = new Map<string, string | null>()
 
@@ -801,13 +1096,19 @@ export class UsageTracker {
     this.agySessionsDir = opts.agySessionsDir ?? join(this.orcaAppDataDir, 'agy-sessions')
     this.maxDepth = Math.max(1, opts.maxDepth ?? DEFAULT_MAX_DEPTH)
     this.maxNodes = Math.max(1, opts.maxNodes ?? DEFAULT_MAX_NODES)
+    this.maxRecentSessionsQuery = Math.max(1, opts.maxRecentSessionsQuery ?? DEFAULT_MAX_RECENT_SESSIONS_QUERY)
+    this.maxCandidateSessions = Math.max(1, opts.maxCandidateSessions ?? DEFAULT_MAX_CANDIDATE_SESSIONS)
+    this.maxFallbackFiles = Math.max(0, opts.maxFallbackFiles ?? DEFAULT_MAX_FALLBACK_FILES)
+    this.maxFallbackFileBytes = Math.max(1, opts.maxFallbackFileBytes ?? DEFAULT_MAX_FALLBACK_FILE_BYTES)
+    this.sessionCacheTtlMs = Math.max(1_000, opts.sessionCacheTtlMs ?? INDEX_CACHE_TTL_MS)
     this.now = opts.now ?? Date.now
     this.log = opts.log ?? (() => undefined)
     this.runLimited = createSemaphore(Math.max(1, opts.concurrency ?? DEFAULT_CONCURRENCY))
   }
 
   clearCache(): void {
-    this.sessionCache = null
+    this.sessionMetaCache.clear()
+    this.recentSessionsCache = null
     this.botDirByNameCache = null
     this.nativePathCache.clear()
   }
@@ -818,7 +1119,7 @@ export class UsageTracker {
 
   private async loadBotDirectoryMap(): Promise<Map<string, { dirName: string; agent?: string }>> {
     const now = this.now()
-    if (this.botDirByNameCache && now - this.botDirByNameCache.loadedAt < INDEX_CACHE_TTL_MS) {
+    if (this.botDirByNameCache && now - this.botDirByNameCache.loadedAt < this.sessionCacheTtlMs) {
       return this.botDirByNameCache.map
     }
     const map = new Map<string, { dirName: string; agent?: string }>()
@@ -833,56 +1134,130 @@ export class UsageTracker {
     return map
   }
 
-  private async loadAgentSessions(): Promise<Map<string, AgentSessionMeta>> {
-    const now = this.now()
-    if (this.sessionCache && now - this.sessionCache.loadedAt < INDEX_CACHE_TTL_MS) {
-      return this.sessionCache.byId
+  private cacheSessionMeta(sessionId: string, meta: AgentSessionMeta | null, loadedAt: number): void {
+    if (this.sessionMetaCache.has(sessionId)) {
+      this.sessionMetaCache.delete(sessionId)
+    } else if (this.sessionMetaCache.size >= MAX_SESSION_META_CACHE_ENTRIES) {
+      const oldest = this.sessionMetaCache.keys().next().value
+      if (oldest !== undefined) this.sessionMetaCache.delete(oldest)
     }
-    const byId = new Map<string, AgentSessionMeta>()
-    const db = await openReadOnlySqlite(join(this.orcaAppDataDir, 'agent-session-domain.db'))
-    if (db) {
-      try {
-        const rows = safeQueryAll(db, 'SELECT session_id, adopted_native_id, record_json FROM agent_session_records')
-        for (const row of rows) {
-          const sessionId = typeof row.session_id === 'string' ? row.session_id.trim() : ''
-          if (!sessionId) continue
-          let rec: Record<string, unknown> = {}
-          if (typeof row.record_json === 'string') {
-            try {
-              const parsed = JSON.parse(row.record_json) as unknown
-              if (isPlainObject(parsed)) rec = parsed
-            } catch { /* ignore malformed row */ }
-          }
-          const location = isPlainObject(rec.location) ? rec.location : null
-          const options = isPlainObject(rec.options) ? rec.options : null
-          const accountHome = isPlainObject(rec.accountHome) ? rec.accountHome : null
-          let adoptedNativeId = typeof row.adopted_native_id === 'string' && row.adopted_native_id.trim() ? row.adopted_native_id.trim() : null
-          if (!adoptedNativeId && Array.isArray(rec.providerHandleChain) && rec.providerHandleChain.length > 0) {
-            const last = rec.providerHandleChain[rec.providerHandleChain.length - 1]
-            if (isPlainObject(last) && isPlainObject(last.handle)) {
-              const h = last.handle
-              const cand = h.nativeId ?? h.sessionId ?? h.threadId
-              if (typeof cand === 'string' && cand.trim()) adoptedNativeId = cand.trim()
-            }
-          }
-          byId.set(sessionId, {
-            sessionId,
-            provider: typeof rec.provider === 'string' ? rec.provider.toLowerCase() : '',
-            adoptedNativeId,
-            accountHomePath: typeof accountHome?.path === 'string' && accountHome.path.trim() ? accountHome.path.trim() : null,
-            model: typeof options?.model === 'string' && options.model.trim() ? options.model.trim() : null,
-            workspaceId: typeof location?.workspaceId === 'string' && location.workspaceId.trim() ? location.workspaceId.trim() : null,
-            executionHostId: typeof location?.executionHostId === 'string' && location.executionHostId.trim() ? location.executionHostId.trim() : 'local',
-            createdAt: parseTimestampMs(rec.createdAt) ?? 0,
-            updatedAt: parseTimestampMs(rec.updatedAt) ?? 0
-          })
-        }
-      } finally {
+    this.sessionMetaCache.set(sessionId, { meta, loadedAt })
+  }
+
+  private async getAgentSessionById(sessionId: string, sharedDb?: ReadOnlyDb | null): Promise<AgentSessionMeta | null> {
+    const now = this.now()
+    const cached = this.sessionMetaCache.get(sessionId)
+    if (cached && now - cached.loadedAt < this.sessionCacheTtlMs) {
+      return cached.meta
+    }
+    let db = sharedDb ?? null
+    let openedLocally = false
+    if (!db) {
+      db = await openReadOnlySqlite(join(this.orcaAppDataDir, 'agent-session-domain.db'))
+      openedLocally = Boolean(db)
+    }
+    if (!db) {
+      this.cacheSessionMeta(sessionId, null, now)
+      return null
+    }
+    try {
+      const row = safeQueryGet(
+        db,
+        `SELECT ${AGENT_SESSION_META_SELECT} FROM agent_session_records r WHERE r.session_id = ? LIMIT 1`,
+        sessionId
+      )
+      const meta = rowToAgentSessionMeta(row)
+      this.cacheSessionMeta(sessionId, meta, now)
+      return meta
+    } finally {
+      if (openedLocally) {
         try { db.close() } catch { /* ignore */ }
       }
     }
-    this.sessionCache = { loadedAt: now, byId }
-    return byId
+  }
+
+  private async loadCandidateSessionsForTarget(target: UsageAttributionTarget): Promise<AgentSessionMeta[]> {
+    const now = this.now()
+    const neededMinUpdatedAt = Math.max(0, target.createdAt - CANDIDATE_WINDOW_MARGIN_MS)
+    if (
+      this.recentSessionsCache &&
+      now - this.recentSessionsCache.loadedAt < this.sessionCacheTtlMs &&
+      this.recentSessionsCache.minUpdatedAt <= neededMinUpdatedAt
+    ) {
+      return this.recentSessionsCache.sessions
+    }
+
+    const db = await openReadOnlySqlite(join(this.orcaAppDataDir, 'agent-session-domain.db'))
+    if (!db) {
+      if (!this.recentSessionsCache || now - this.recentSessionsCache.loadedAt >= this.sessionCacheTtlMs) {
+        this.recentSessionsCache = { loadedAt: now, minUpdatedAt: 0, sessions: [] }
+      }
+      return []
+    }
+
+    const defaultRecentCutoff = Math.max(0, now - 25 * 3_600_000)
+    const queryMinUpdatedAt = neededMinUpdatedAt >= defaultRecentCutoff ? defaultRecentCutoff : neededMinUpdatedAt
+    const sessions: AgentSessionMeta[] = []
+    try {
+      const hasJournalState = Boolean(
+        safeQueryGet(db, `SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'journal_chat_state' LIMIT 1`)
+      )
+      let rows: Record<string, unknown>[]
+      if (hasJournalState) {
+        rows = safeQueryAll(
+          db,
+          `SELECT ${AGENT_SESSION_META_SELECT}
+           FROM journal_chat_state j
+           JOIN agent_session_records r ON r.session_id = j.session_id
+           WHERE j.last_activity_at >= ?
+              OR (j.last_activity_at = 0 AND (
+                NOT json_valid(r.record_json)
+                OR json_extract(r.record_json, '$.updatedAt') IS NULL
+                OR typeof(json_extract(r.record_json, '$.updatedAt')) NOT IN ('integer', 'real')
+                OR CAST(json_extract(r.record_json, '$.updatedAt') AS INTEGER) >= ?
+              ))
+           ORDER BY j.last_activity_at DESC
+           LIMIT ?`,
+          queryMinUpdatedAt,
+          queryMinUpdatedAt,
+          this.maxRecentSessionsQuery
+        )
+      } else {
+        rows = safeQueryAll(
+          db,
+          `SELECT ${AGENT_SESSION_META_SELECT}
+           FROM agent_session_records r
+           WHERE json_valid(r.record_json)
+             AND (
+               json_extract(r.record_json, '$.updatedAt') IS NULL
+               OR typeof(json_extract(r.record_json, '$.updatedAt')) NOT IN ('integer', 'real')
+               OR CAST(json_extract(r.record_json, '$.updatedAt') AS INTEGER) >= ?
+             )
+           ORDER BY COALESCE(CAST(json_extract(r.record_json, '$.updatedAt') AS INTEGER), 0) DESC
+           LIMIT ?`,
+          queryMinUpdatedAt,
+          this.maxRecentSessionsQuery
+        )
+      }
+
+      for (const row of rows) {
+        const meta = rowToAgentSessionMeta(row)
+        if (!meta) continue
+        sessions.push(meta)
+        this.cacheSessionMeta(meta.sessionId, meta, now)
+      }
+    } finally {
+      try { db.close() } catch { /* ignore */ }
+    }
+
+    if (
+      !this.recentSessionsCache ||
+      now - this.recentSessionsCache.loadedAt >= this.sessionCacheTtlMs ||
+      queryMinUpdatedAt <= this.recentSessionsCache.minUpdatedAt
+    ) {
+      this.recentSessionsCache = { loadedAt: now, minUpdatedAt: queryMinUpdatedAt, sessions }
+    }
+    return sessions
   }
 
   private async findNativeLogForSession(meta: AgentSessionMeta, preferredDirHint?: string): Promise<string | null> {
@@ -978,9 +1353,26 @@ export class UsageTracker {
     return { found: false, turnStartMs: opts.fallbackTimeMs ?? 0, turnEndMs: opts.fallbackTimeMs ?? 0, byModel: new Map(), subagentNodes: [] }
   }
 
+  private shouldSkipFallbackScan(target: UsageAttributionTarget, reqEnd: number): boolean {
+    if (target.skipFallbackScan) return true
+    if (this.maxFallbackFiles <= 0) return true
+    const ageMs = this.now() - reqEnd
+    if ((target.status === 'failed' || target.status === 'timeout') && ageMs >= STALE_FAILED_FALLBACK_SKIP_MS) {
+      return true
+    }
+    if (
+      typeof target.previousAttributedAt === 'number' &&
+      target.previousAttributedAt >= reqEnd &&
+      ageMs >= STALE_UNPERSISTED_FALLBACK_SKIP_MS
+    ) {
+      return true
+    }
+    return false
+  }
+
   private async locatePrimaryTurn(
     target: UsageAttributionTarget,
-    sessions: ReadonlyMap<string, AgentSessionMeta>,
+    sessions: readonly AgentSessionMeta[],
     botDirInfo?: { dirName: string; agent?: string }
   ): Promise<{
     session: AgentSessionMeta | null
@@ -991,21 +1383,25 @@ export class UsageTracker {
     const reqEnd = Math.max(target.postedAt ?? 0, target.completedAt ?? 0, target.createdAt)
     const dirHint = botDirInfo?.dirName
     const preferredProvider = botDirInfo?.agent?.toLowerCase()
+    const maxCandidateFileBytes = Math.max(this.maxFallbackFileBytes * 4, 64 * 1024 * 1024)
 
-    // Rank sessions by relevance: provider match, dirHint match, and overlapping time window.
-    const candidates = Array.from(sessions.values())
-      .filter((s) => Boolean(s.adoptedNativeId) && s.executionHostId === 'local')
+    // Strictly filter candidate sessions to those overlapping the request time window, then rank and cap.
+    const candidates = sessions
+      .filter((s) => {
+        if (!s.adoptedNativeId || s.executionHostId !== 'local') return false
+        const overlaps =
+          (s.createdAt === 0 || s.createdAt <= reqEnd + CANDIDATE_WINDOW_MARGIN_MS) &&
+          (s.updatedAt === 0 || s.updatedAt >= target.createdAt - CANDIDATE_WINDOW_MARGIN_MS)
+        return overlaps
+      })
       .map((s) => {
         let score = 0
         if (preferredProvider && s.provider === preferredProvider) score += 4
         if (dirHint && s.workspaceId?.includes(dirHint)) score += 6
-        const overlaps =
-          (s.createdAt === 0 || s.createdAt <= reqEnd + 10 * 60_000) &&
-          (s.updatedAt === 0 || s.updatedAt >= target.createdAt - 10 * 60_000)
-        if (overlaps) score += 8
         return { s, score }
       })
       .sort((a, b) => b.score - a.score || b.s.updatedAt - a.s.updatedAt)
+      .slice(0, this.maxCandidateSessions)
 
     const checkedPaths = new Set<string>()
     for (const { s } of candidates) {
@@ -1013,6 +1409,8 @@ export class UsageTracker {
       if (!filePath || checkedPaths.has(filePath)) continue
       checkedPaths.add(filePath)
       try {
+        const st = await stat(filePath)
+        if (!st.isFile() || st.size <= 0 || st.size > maxCandidateFileBytes) continue
         const text = await readFile(filePath, 'utf8')
         if (!text.includes(target.requestId)) continue
       } catch {
@@ -1028,14 +1426,50 @@ export class UsageTracker {
       }
     }
 
-    // Fallback when SQLite is absent or session isn't registered: scan local provider logs directly.
-    const fallbackFiles: Array<{ provider: string; path: string }> = []
-    const claudeFiles = await listFilesRecursive(join(this.claudeConfigDir, 'projects'), (n) => n.endsWith('.jsonl'), 2)
-    for (const path of claudeFiles) if (!checkedPaths.has(path)) fallbackFiles.push({ provider: 'claude', path })
-    const agyFiles = await listFilesRecursive(this.agySessionsDir, (n) => n === 'transcript.jsonl', 5)
-    for (const path of agyFiles) if (!checkedPaths.has(path)) fallbackFiles.push({ provider: 'antigravity', path })
-    const codexFiles = await listFilesRecursive(join(this.codexHomeDir, 'sessions'), (n) => n.endsWith('.jsonl'), 5)
-    for (const path of codexFiles) if (!checkedPaths.has(path)) fallbackFiles.push({ provider: 'codex', path })
+    if (this.shouldSkipFallbackScan(target, reqEnd)) {
+      return null
+    }
+
+    // Bounded fallback when SQLite is absent or session isn't registered:
+    // filter by stat().mtimeMs & file size first, sort newest-first, and cap scanned file count.
+    const minMtimeMs = target.createdAt - FALLBACK_MTIME_BEFORE_MARGIN_MS
+    const maxMtimeMs = reqEnd + FALLBACK_MTIME_AFTER_WINDOW_MS
+    const [claudeFiles, agyFiles, codexFiles] = await Promise.all([
+      collectBoundedFallbackFiles({
+        dir: join(this.claudeConfigDir, 'projects'),
+        provider: 'claude',
+        predicate: (n) => n.endsWith('.jsonl'),
+        maxDepth: 2,
+        checkedPaths,
+        minMtimeMs,
+        maxMtimeMs,
+        maxFileBytes: this.maxFallbackFileBytes
+      }),
+      collectBoundedFallbackFiles({
+        dir: this.agySessionsDir,
+        provider: 'antigravity',
+        predicate: (n) => n === 'transcript.jsonl',
+        maxDepth: 5,
+        checkedPaths,
+        minMtimeMs,
+        maxMtimeMs,
+        maxFileBytes: this.maxFallbackFileBytes
+      }),
+      collectBoundedFallbackFiles({
+        dir: join(this.codexHomeDir, 'sessions'),
+        provider: 'codex',
+        predicate: (n) => n.endsWith('.jsonl'),
+        maxDepth: 5,
+        checkedPaths,
+        minMtimeMs,
+        maxMtimeMs,
+        maxFileBytes: this.maxFallbackFileBytes
+      })
+    ])
+
+    const fallbackFiles = [...claudeFiles, ...agyFiles, ...codexFiles]
+      .sort((a, b) => b.mtimeMs - a.mtimeMs || a.path.localeCompare(b.path))
+      .slice(0, this.maxFallbackFiles)
 
     for (const item of fallbackFiles) {
       try {
@@ -1060,7 +1494,8 @@ export class UsageTracker {
     rootSessionId: string
     rootTurnStartMs: number
     rootTurnEndMs: number
-    sessions: ReadonlyMap<string, AgentSessionMeta>
+    rootHasPrevTurn: boolean
+    rootNextTurnStartMs: number | null
     visitedAgyConvs: Set<string>
   }): Promise<{
     nodes: RawAttributedNode[]
@@ -1076,23 +1511,42 @@ export class UsageTracker {
     const odb = await openReadOnlySqlite(join(this.orcaAppDataDir, 'orchestration.db'))
     if (!odb) return { nodes, unattributedCount, remoteNodes, hasActiveDownstream }
 
+    let sessionDb: ReadOnlyDb | null = null
+    let sessionDbAttempted = false
+    const resolveSessionMeta = async (sid: string): Promise<AgentSessionMeta | null> => {
+      const now = this.now()
+      const cached = this.sessionMetaCache.get(sid)
+      if (cached && now - cached.loadedAt < this.sessionCacheTtlMs) {
+        return cached.meta
+      }
+      if (!sessionDbAttempted) {
+        sessionDbAttempted = true
+        sessionDb = await openReadOnlySqlite(join(this.orcaAppDataDir, 'agent-session-domain.db'))
+      }
+      return this.getAgentSessionById(sid, sessionDb)
+    }
+
     try {
       const visitedSessions = new Set<string>([params.rootSessionId])
       const visitedDispatches = new Set<string>()
       const visitedMessages = new Set<string>()
 
-      interface QueueItem {
+      interface QueueItem extends TurnAttributionWindow {
         sessionId: string
-        windowStartMs: number
-        windowEndMs: number
         depth: number
       }
+
+      const rootWin = computeTurnAttributionWindow({
+        turnStartMs: params.rootTurnStartMs,
+        turnEndMs: params.rootTurnEndMs,
+        hasPrevTurn: params.rootHasPrevTurn,
+        nextTurnStartMs: params.rootNextTurnStartMs
+      })
 
       const queue: QueueItem[] = [
         {
           sessionId: params.rootSessionId,
-          windowStartMs: params.rootTurnStartMs - 5_000,
-          windowEndMs: Math.max(params.rootTurnEndMs, params.rootTurnStartMs) + 60_000,
+          ...rootWin,
           depth: 0
         }
       ]
@@ -1128,7 +1582,7 @@ export class UsageTracker {
           const dispatchId = typeof r.id === 'string' ? r.id : ''
           if (!dispatchId) continue
           const createdMs = parseTimestampMs(r.created_at) ?? 0
-          if (createdMs && (createdMs < cur.windowStartMs || createdMs > cur.windowEndMs)) continue
+          if (createdMs && !isTimestampInWindow(createdMs, cur)) continue
           const workerSid =
             (typeof r.assignee_orca_session_id === 'string' && r.assignee_orca_session_id.trim()) ||
             extractSessionIdFromHandle(r.process_incarnation) ||
@@ -1153,7 +1607,7 @@ export class UsageTracker {
           const taskId = typeof t.id === 'string' ? t.id : ''
           if (!taskId) continue
           const createdMs = parseTimestampMs(t.created_at) ?? 0
-          if (createdMs && (createdMs < cur.windowStartMs || createdMs > cur.windowEndMs)) continue
+          if (createdMs && !isTimestampInWindow(createdMs, cur)) continue
 
           const linkedDispatchIds = new Set<string>()
           for (const r of safeQueryAll(odb, 'SELECT dispatch_id FROM message_dispatch_provenance WHERE task_id = ?', taskId)) {
@@ -1213,7 +1667,7 @@ export class UsageTracker {
             }
           }
 
-          const workerMeta = workerSid ? params.sessions.get(workerSid) : undefined
+          const workerMeta = workerSid ? await resolveSessionMeta(workerSid) : null
           const isRemote = isRemoteHostScope(hostScope) || Boolean(workerMeta && workerMeta.executionHostId !== 'local')
 
           if (isRemote) {
@@ -1258,8 +1712,9 @@ export class UsageTracker {
             // Still recurse in case worker dispatched further local workers
             queue.push({
               sessionId: workerSid,
-              windowStartMs: (cand.createdAtMs || cur.windowStartMs) - 5_000,
-              windowEndMs: this.now() + 60_000,
+              windowStartMs: Math.max(0, (cand.createdAtMs || cur.windowStartMs) - FIRST_TURN_LEFT_TOLERANCE_MS),
+              windowEndMs: this.now() + LAST_TURN_RIGHT_TOLERANCE_MS,
+              strictUpperBound: false,
               depth: cur.depth + 1
             })
             continue
@@ -1281,8 +1736,9 @@ export class UsageTracker {
 
           queue.push({
             sessionId: workerSid,
-            windowStartMs: (parsed.turnStartMs || cand.createdAtMs || cur.windowStartMs) - 5_000,
-            windowEndMs: Math.max(parsed.turnEndMs || 0, this.now()) + 60_000,
+            windowStartMs: Math.max(0, (parsed.turnStartMs || cand.createdAtMs || cur.windowStartMs) - FIRST_TURN_LEFT_TOLERANCE_MS),
+            windowEndMs: Math.max(parsed.turnEndMs || 0, this.now()) + LAST_TURN_RIGHT_TOLERANCE_MS,
+            strictUpperBound: false,
             depth: cur.depth + 1
           })
         }
@@ -1299,7 +1755,7 @@ export class UsageTracker {
           const dispatchId = typeof rr.dispatch_id === 'string' ? rr.dispatch_id : ''
           if (!dispatchId || visitedDispatches.has(dispatchId)) continue
           const createdMs = parseTimestampMs(rr.created_at) ?? 0
-          if (createdMs && (createdMs < cur.windowStartMs || createdMs > cur.windowEndMs)) continue
+          if (createdMs && !isTimestampInWindow(createdMs, cur)) continue
           visitedDispatches.add(dispatchId)
           remoteNodes++
           unattributedCount++
@@ -1324,14 +1780,14 @@ export class UsageTracker {
           const msgId = typeof msg.id === 'string' ? msg.id : ''
           if (!msgId || visitedMessages.has(msgId)) continue
           const createdMs = parseTimestampMs(msg.created_at) ?? 0
-          if (createdMs && (createdMs < cur.windowStartMs || createdMs > cur.windowEndMs)) continue
+          if (createdMs && !isTimestampInWindow(createdMs, cur)) continue
           visitedMessages.add(msgId)
 
           const targetSid = extractSessionIdFromHandle(msg.to_handle)
           const role: UsageNodeRole = msg.type === 'question' ? 'question' : 'handoff'
           if (!targetSid) continue
 
-          const targetMeta = params.sessions.get(targetSid)
+          const targetMeta = await resolveSessionMeta(targetSid)
           if (targetMeta && targetMeta.executionHostId !== 'local') {
             remoteNodes++
             unattributedCount++
@@ -1362,8 +1818,9 @@ export class UsageTracker {
             })
             queue.push({
               sessionId: targetSid,
-              windowStartMs: (createdMs || cur.windowStartMs) - 5_000,
-              windowEndMs: this.now() + 60_000,
+              windowStartMs: Math.max(0, (createdMs || cur.windowStartMs) - FIRST_TURN_LEFT_TOLERANCE_MS),
+              windowEndMs: this.now() + LAST_TURN_RIGHT_TOLERANCE_MS,
+              strictUpperBound: false,
               depth: cur.depth + 1
             })
             continue
@@ -1409,10 +1866,15 @@ export class UsageTracker {
           })
           for (const sub of parsed.subagentNodes) nodes.push(sub)
 
+          const downstreamWin = computeTurnAttributionWindow({
+            turnStartMs: parsed.turnStartMs || createdMs || cur.windowStartMs,
+            turnEndMs: Math.max(parsed.turnEndMs || createdMs || 0, createdMs),
+            hasPrevTurn: !isFreshSession && Boolean(parsed.hasPrevTurn),
+            nextTurnStartMs: !isFreshSession ? (parsed.nextTurnStartMs ?? null) : null
+          })
           queue.push({
             sessionId: targetSid,
-            windowStartMs: (parsed.turnStartMs || createdMs || cur.windowStartMs) - 5_000,
-            windowEndMs: Math.max(parsed.turnEndMs || createdMs || 0, createdMs) + 60_000,
+            ...downstreamWin,
             depth: cur.depth + 1
           })
         }
@@ -1421,6 +1883,9 @@ export class UsageTracker {
       this.log(`orchestration trace skipped: ${errText(err)}`)
     } finally {
       try { odb.close() } catch { /* ignore */ }
+      if (sessionDb) {
+        try { (sessionDb as ReadOnlyDb).close() } catch { /* ignore */ }
+      }
     }
 
     return { nodes, unattributedCount, remoteNodes, hasActiveDownstream }
@@ -1428,10 +1893,13 @@ export class UsageTracker {
 
   private async attributeRequestInternal(target: UsageAttributionTarget): Promise<RequestUsageAttribution> {
     const attributedAt = this.now()
-    const [botDirMap, sessions] = await Promise.all([this.loadBotDirectoryMap(), this.loadAgentSessions()])
+    const [botDirMap, candidateSessions] = await Promise.all([
+      this.loadBotDirectoryMap(),
+      this.loadCandidateSessionsForTarget(target)
+    ])
     const botDirInfo = botDirMap.get(target.targetBot.trim().toLowerCase())
 
-    const primaryMatch = await this.locatePrimaryTurn(target, sessions, botDirInfo)
+    const primaryMatch = await this.locatePrimaryTurn(target, candidateSessions, botDirInfo)
     if (!primaryMatch) {
       return {
         primary: emptyTokenCounts(),
@@ -1471,7 +1939,8 @@ export class UsageTracker {
         rootSessionId: primaryMatch.session.sessionId,
         rootTurnStartMs: primaryMatch.parsed.turnStartMs || target.createdAt,
         rootTurnEndMs: primaryMatch.parsed.turnEndMs || target.completedAt || target.postedAt || attributedAt,
-        sessions,
+        rootHasPrevTurn: Boolean(primaryMatch.parsed.hasPrevTurn),
+        rootNextTurnStartMs: primaryMatch.parsed.nextTurnStartMs ?? null,
         visitedAgyConvs
       })
       rawNodes.push(...orch.nodes)

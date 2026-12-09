@@ -116,6 +116,7 @@ declare module 'node:fs/promises' {
   export function access(path: string): Promise<void>
   export function mkdtemp(prefix: string): Promise<string>
   export function rm(path: string, options?: { recursive?: boolean; force?: boolean }): Promise<void>
+  export function utimes(path: string, atime: Date | number, mtime: Date | number): Promise<void>
 }
 
 declare module 'node:zlib' {

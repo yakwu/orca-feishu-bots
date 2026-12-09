@@ -19,6 +19,12 @@ describe('Official model pricing engine', () => {
     assert.equal(normalizeModelName('openai/gpt-4.1-mini-2025-04-14'), 'gpt-4.1-mini')
     assert.equal(normalizeModelName('google/gemini-2.5-pro-preview-03-25'), 'gemini-2.5-pro')
     assert.equal(normalizeModelName('vertex/gemini-3-flash-preview'), 'gemini-3-flash')
+    assert.equal(normalizeModelName('customproxy/o1'), 'o1')
+    assert.equal(normalizeModelName('customproxy/o3'), 'o3')
+    assert.equal(normalizeModelName('customproxy/o3:high'), 'o3')
+    assert.equal(normalizeModelName('customproxy/o4-mini'), 'o4-mini')
+    assert.equal(normalizeModelName('customproxy/o3000'), 'customproxy/o3000')
+    assert.equal(lookupModelPrice('customproxy/o3')?.input, 2)
   })
 
   test('computes exact USD cost for Claude (including 5m and 1h cache writes), OpenAI, and Gemini', () => {

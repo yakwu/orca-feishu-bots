@@ -1,16 +1,19 @@
 import type { JsonValue } from 'orca/host'
 import { assert, describe, test } from 'orca/testing'
 import {
+  DEFAULT_GLOBAL_SETTINGS,
   FEISHU_OPEN_DOMAIN,
   migratePanelTab,
   type BotProfile,
   type BridgeRequestRecord,
   type RequestUsageAttribution
 } from '../types'
+import { BotManager } from './bot-manager'
 import { normalizePanelDraft } from './draft-store'
-import { makeTokenCounts, PRICING_TABLE_VERSION } from './pricing'
+import { emptyTokenCounts, makeTokenCounts, PRICING_TABLE_VERSION } from './pricing'
 import { BridgeStore, type KeyValueStorage } from './store'
 import { buildUsageReport, queryRequests } from './usage-rollup'
+import type { UsageTracker } from './usage-tracker'
 
 class MemoryStorage implements KeyValueStorage {
   readonly data = new Map<string, JsonValue>()
@@ -352,5 +355,68 @@ describe('Daily usage rollup, delta updates, and history maintenance', () => {
     assert.equal(normalized?.activeTab, 'activity')
     const normalizedLegacyAdd = normalizePanelDraft({ activeTab: 'add', updatedAt: NOW })
     assert.equal(normalizedLegacyAdd?.activeTab, 'bots')
+  })
+
+  test('preserves existing non-zero usage and daily rollup when refreshUsage encounters rotated/missing logs (pending/zero)', async () => {
+    const store = new BridgeStore(new MemoryStorage())
+    await store.load()
+    await store.saveBot(makeBot('bot_1', 'Coder', 'CoderBot'))
+
+    const initialUsage: RequestUsageAttribution = {
+      ...makeUsage({ primaryIn: 1200, primaryOut: 300, downstreamIn: 400, downstreamOut: 100, costUsd: 0.08 }),
+      status: 'partial'
+    }
+    const req = makeRequest({
+      requestId: 'req_no_rollback',
+      createdAt: NOW - 10 * 60_000,
+      completedAt: NOW - 9 * 60_000,
+      postedAt: NOW - 9 * 60_000,
+      usage: initialUsage
+    })
+    await store.saveRequest(req)
+    await store.flush()
+
+    const beforeReport = buildUsageReport(store.listUsageRollup(), store.listBots(), store.getStorageStats(), { timeRange: '30d' }, NOW)
+    assert.equal(beforeReport.totals.tokens.total, 2000)
+    assert.equal(beforeReport.totals.costUsd, 0.08)
+
+    // Simulate rotated/deleted local log: UsageTracker returns pending with 0 tokens.
+    const pendingZeroTracker = {
+      clearCache: () => undefined,
+      attributeRequest: async () => ({
+        primary: emptyTokenCounts(),
+        downstream: emptyTokenCounts(),
+        total: emptyTokenCounts(),
+        byModel: [],
+        nodes: [],
+        costUsd: 0,
+        pricingVersion: PRICING_TABLE_VERSION,
+        attributedAt: NOW,
+        status: 'pending' as const
+      })
+    } as unknown as UsageTracker
+
+    const manager = new BotManager({
+      store,
+      secrets: { get: async () => null, set: async () => undefined, delete: async () => undefined },
+      dispatcher: { dispatch: async () => ({ accepted: true }) },
+      getSettings: () => ({ ...DEFAULT_GLOBAL_SETTINGS, autoConnect: false }),
+      usageTracker: pendingZeroTracker,
+      now: () => NOW
+    })
+
+    const refreshed = await manager.refreshUsage({ windowHours: 24 })
+    assert.equal(refreshed.scanned, 1)
+    assert.equal(refreshed.updated, 0)
+
+    const preserved = store.getRequest('req_no_rollback')
+    assert.equal(preserved?.usage?.total.total, 2000)
+    assert.equal(preserved?.usage?.downstream.total, 500)
+    assert.equal(preserved?.usage?.costUsd, 0.08)
+    assert.equal(preserved?.usage?.status, 'partial')
+
+    assert.equal(refreshed.report.totals.tokens.total, 2000)
+    assert.equal(refreshed.report.totals.costUsd, 0.08)
+    await manager.dispose()
   })
 })

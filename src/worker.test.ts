@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, assert, describe, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
@@ -709,18 +709,26 @@ describe('worker activation, RPCs, commands, and registration', () => {
       assert.ok(dispatchedRequestId.startsWith('req_'))
 
       // Write matching Claude log and run `usage.refresh`
+      const claudeLogPath = join(claudeProj, 'native-u1.jsonl')
       await writeFile(
-        join(claudeProj, 'native-u1.jsonl'),
+        claudeLogPath,
         [
           JSON.stringify({ type: 'user', timestamp: '2026-12-09T06:00:00Z', message: { role: 'user', content: `request_id: ${dispatchedRequestId} check token usage` } }),
           JSON.stringify({ type: 'assistant', timestamp: '2026-12-09T06:00:02Z', message: { id: 'm_u1', model: 'claude-sonnet-4-5', usage: { input_tokens: 1000, output_tokens: 500 } } })
         ].join('\n'),
         'utf8'
       )
+      await utimes(claudeLogPath, new Date(now + 2000), new Date(now + 2000))
 
       const refreshed = await worker.request('usage.refresh', { windowHours: 24 })
       assert.equal(refreshed.updated, 1)
       assert.equal(refreshed.report.totals.tokens.total, 1500)
+
+      // Delete the rotated log and re-run `usage.refresh`: previously attributed tokens & rollup must NOT be zeroed!
+      await rm(claudeLogPath, { force: true })
+      const refreshedAfterDelete = await worker.request('usage.refresh', { windowHours: 24 })
+      assert.equal(refreshedAfterDelete.updated, 0)
+      assert.equal(refreshedAfterDelete.report.totals.tokens.total, 1500)
 
       const queried = await worker.request('requests.query', { keyword: 'token usage' })
       assert.equal(queried.total, 1)

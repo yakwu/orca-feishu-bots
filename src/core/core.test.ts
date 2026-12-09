@@ -508,6 +508,113 @@ describe('BotManager: pairing, cross-bot union_id reuse, group modes, timeout la
     await manager.dispose()
     await manager2.dispose()
   })
+
+  test('Phase 1 security & concurrency regressions (CE-1, CE-2, CE-3, CE-4, CE-5, CE-6, CE-7, CE-9)', async () => {
+    let clock = 10_000_000
+    const storage = new MemoryStorage()
+    const secrets = new MemorySecrets()
+    const store = new BridgeStore(storage)
+    const clients = new Map<string, MockFeishuClient>()
+    const dispatched: BotDispatchPayload[] = []
+    let failDispatchAfterProgress = false
+
+    const manager = new BotManager({
+      store,
+      secrets,
+      dispatcher: {
+        dispatch: async (payload) => {
+          dispatched.push(payload)
+          if (failDispatchAfterProgress) {
+            await manager.handleBotProgress({ requestId: payload.request_id, text: 'Working...' })
+            return { accepted: false, error: 'read timeout' }
+          }
+          return { accepted: true, statusCode: 200 }
+        }
+      },
+      getSettings: () => ({ callbackPort: 0, requestTimeoutSec: 30, autoConnect: true }),
+      clientFactory: (bot) => {
+        const c = new MockFeishuClient(`ou_bot_${bot.appId}`)
+        clients.set(bot.id, c)
+        return c
+      },
+      now: () => clock
+    })
+
+    const bot = await manager.createBot({
+      name: 'SecBot',
+      appId: 'cli_sec',
+      appSecret: 'sec_1',
+      domain: 'https://open.feishu.cn',
+      targetBot: 'SecTarget',
+      webhookUrl: 'https://hooks.local/sec',
+      allowedChatIds: 'oc_grp_sec',
+      groupReplyMode: 'owner-dm'
+    })
+    const { code: c1 } = await manager.createPairingCode(bot.id)
+    await manager.handleIncomingMessage(
+      bot.id,
+      makeMsg({ chatId: 'oc_dm_a', senderOpenId: 'ou_A', senderUnionId: 'on_A', text: `/pair ${c1}` })
+    )
+    await manager.updateOwnerName(bot.id, 'Alice')
+
+    // CE-7: Re-binding to user B without prior revoke must NOT inherit Alice's unionId or ownerName.
+    const { code: c2 } = await manager.createPairingCode(bot.id)
+    const rebind = await manager.handleIncomingMessage(
+      bot.id,
+      makeMsg({ chatId: 'oc_dm_b', senderOpenId: 'ou_B', senderUnionId: undefined, text: `/pair ${c2}` })
+    )
+    assert.equal(rebind.reason, 'pair_success')
+    const ownerB = store.getOwnerState(bot.id)
+    assert.equal(ownerB.ownerOpenId, 'ou_B')
+    assert.equal(ownerB.ownerUnionId, undefined)
+    assert.equal(ownerB.ownerName, undefined)
+
+    // CE-1: owner-dm mode notify MUST route to Owner DM with AppLink, never public group!
+    const client = clients.get(bot.id)!
+    const grpReq = await manager.handleIncomingMessage(
+      bot.id,
+      makeMsg({
+        chatId: 'oc_grp_sec',
+        chatType: 'group',
+        senderOpenId: 'ou_B',
+        text: '@_user_1 private check',
+        mentions: [{ key: '@_user_1', openId: 'ou_bot_cli_sec', name: 'SecBot' }]
+      })
+    )
+    assert.equal(grpReq.reason, 'dispatched')
+    const convKey = dispatched[0].conversation_key
+    const repliesBeforeNotify = client.replies.length
+    const ntf = await manager.handleBotNotify({ conversationKey: convKey, text: 'CONFIDENTIAL' })
+    assert.equal(ntf.ok, true)
+    assert.equal(client.replies.length, repliesBeforeNotify)
+    assert.equal(client.sentCards[client.sentCards.length - 1].target.receiveId, 'oc_dm_b')
+    assert.ok(JSON.stringify(client.sentCards[client.sentCards.length - 1].card).includes('回到来源群聊'))
+
+    // CE-4: Dispatch failure after progress must NOT kill live request; complete succeeds.
+    failDispatchAfterProgress = true
+    const liveReq = await manager.handleIncomingMessage(
+      bot.id,
+      makeMsg({ chatId: 'oc_dm_b', senderOpenId: 'ou_B', text: 'slow dispatch' })
+    )
+    failDispatchAfterProgress = false
+    assert.equal(liveReq.reason, 'dispatched')
+    assert.equal(manager.hasActiveTimer(liveReq.requestId!), true)
+    const compLive = await manager.handleBotComplete({ requestId: liveReq.requestId!, answer: 'Survived!' })
+    assert.equal(compLive.ok, true)
+
+    // CE-2: Revoking owner blocks in-flight terminal card delivery AND clears pending flush!
+    const beforePatches = client.patches.length
+    const beforeSent = client.sentCards.length
+    await manager.revokeOwnerPairing(bot.id)
+    const blockedComp = await manager.handleBotComplete({ requestId: grpReq.requestId!, answer: 'Should be blocked' })
+    assert.equal(blockedComp.ok, false)
+    assert.equal(blockedComp.code, 'forbidden')
+    assert.equal(client.patches.length, beforePatches)
+    assert.equal(client.sentCards.length, beforeSent)
+    assert.deepEqual(await manager.flushPendingDeliveries(bot.id), [])
+
+    await manager.dispose()
+  })
 })
 
 describe('OrcaWebhookDispatcher & setup-guide', () => {

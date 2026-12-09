@@ -80,9 +80,15 @@ export class BotManager {
 
   private readonly runtimes = new Map<string, BotRuntime>()
   private readonly secretPresence = new Map<string, boolean>()
+  private readonly botLifecycleChains = new Map<string, Promise<unknown>>()
+  private readonly connectGeneration = new Map<string, number>()
   private localOrcaBots: LocalOrcaBot[] = []
   private readonly engine: RequestEngine
   private guardChain: Promise<unknown> = Promise.resolve()
+  private disposed = false
+  private snapshotTimer: ReturnType<typeof setTimeout> | null = null
+  private lastSnapshotEmitAt = 0
+  private readonly snapshotThrottleMs = 40
 
   constructor(options: BotManagerOptions) {
     this.store = options.store
@@ -136,14 +142,30 @@ export class BotManager {
           .map((bot) => this.connectBot(bot.id))
       )
     }
-    this.emitSnapshot()
+    this.emitSnapshot({ immediate: true })
   }
 
   async dispose(): Promise<void> {
+    this.disposed = true
+    if (this.snapshotTimer) {
+      clearTimeout(this.snapshotTimer)
+      this.snapshotTimer = null
+    }
+    for (const botId of new Set([...this.runtimes.keys(), ...this.connectGeneration.keys()])) {
+      this.bumpBotGeneration(botId)
+    }
     this.engine.dispose()
     const stops = Array.from(this.runtimes.values()).map((rt) => rt.client.stop().catch(() => undefined))
     this.runtimes.clear()
     await Promise.allSettled(stops)
+  }
+
+  hasActiveTimer(requestId: string): boolean {
+    return this.engine.hasActiveTimer(requestId)
+  }
+
+  hasRuntime(botId: string): boolean {
+    return this.runtimes.has(botId)
   }
 
   async refreshLocalOrcaBots(options?: { emit?: boolean }): Promise<LocalOrcaBot[]> {
@@ -153,7 +175,7 @@ export class BotManager {
       this.log(`local Orca bots discovery skipped: ${errText(err)}`)
     }
     if (options?.emit !== false) {
-      this.emitSnapshot()
+      this.emitSnapshot({ immediate: true })
     }
     return [...this.localOrcaBots]
   }
@@ -209,7 +231,7 @@ export class BotManager {
     if (!options?.deferConnect && profile.autoConnect && this.getSettings().autoConnect) {
       await this.connectBot(profile.id)
     }
-    this.emitSnapshot()
+    this.emitSnapshot({ immediate: true })
     return profile
   }
 
@@ -290,7 +312,7 @@ export class BotManager {
       await this.connectBot(updated.id)
     }
 
-    this.emitSnapshot()
+    this.emitSnapshot({ immediate: true })
     return updated
   }
 
@@ -335,7 +357,7 @@ export class BotManager {
       updatedAt: this.now()
     }
     await this.store.saveBot(updated)
-    this.emitSnapshot()
+    this.emitSnapshot({ immediate: true })
     return updated
   }
 
@@ -357,61 +379,121 @@ export class BotManager {
       updatedAt: this.now()
     }
     await this.store.saveBot(updated)
-    this.emitSnapshot()
+    this.emitSnapshot({ immediate: true })
     return updated
   }
 
   async deleteBot(botId: string): Promise<void> {
-    await this.store.load()
-    await this.disconnectBot(botId)
-    await this.secrets.delete(secretKeyForBot(botId)).catch(() => undefined)
-    this.secretPresence.delete(botId)
-    await this.store.deleteBot(botId)
-    this.emitSnapshot()
+    this.bumpBotGeneration(botId)
+    await this.withBotLifecycleLock(botId, async () => {
+      await this.store.load()
+      await this.disconnectBotInternal(botId, false)
+      await this.secrets.delete(secretKeyForBot(botId)).catch(() => undefined)
+      this.secretPresence.delete(botId)
+      await this.store.deleteBot(botId)
+      this.emitSnapshot({ immediate: true })
+    })
   }
 
   async connectBot(botId: string): Promise<void> {
+    const gen = this.bumpBotGeneration(botId)
+    await this.withBotLifecycleLock(botId, () => this.connectBotInternal(botId, gen))
+  }
+
+  private async connectBotInternal(botId: string, gen: number): Promise<void> {
     await this.store.load()
+    if (this.disposed || this.connectGeneration.get(botId) !== gen) return
     const bot = this.store.getBot(botId)
     if (!bot) throw new Error(`机器人不存在: ${botId}`)
+
     const secret = (await this.secrets.get(secretKeyForBot(bot.id)))?.trim()
+    if (this.isStaleConnect(bot.id, gen)) return
+
     this.secretPresence.set(bot.id, Boolean(secret))
     if (!secret || !bot.appId) {
-      await this.disconnectBot(bot.id)
+      await this.disconnectBotInternal(bot.id, true)
       return
     }
 
-    await this.disconnectBot(bot.id, false)
+    await this.disconnectBotInternal(bot.id, false)
+    if (this.isStaleConnect(bot.id, gen)) return
+
     const client = this.clientFactory(bot, secret)
     const runtime: BotRuntime = { client, status: client.getStatus() }
     this.runtimes.set(bot.id, runtime)
 
     let wasConnected = false
-    await client.start(
-      (msg) => this.engine.acceptIncomingMessage(bot.id, msg),
-      (status) => {
-        if (this.runtimes.get(bot.id)?.client !== client) return
-        runtime.status = status
-        this.emitSnapshot()
-        if (status.state === 'connected' && !wasConnected) {
-          wasConnected = true
-          void this.engine.flushPendingDeliveries(bot.id).catch((err) => {
-            this.log(`flushPendingDeliveries(${bot.id}) error: ${errText(err)}`)
-          })
-        } else if (status.state !== 'connected') {
-          wasConnected = false
+    try {
+      await client.start(
+        (msg) => this.engine.acceptIncomingMessage(bot.id, msg),
+        (status) => {
+          if (this.runtimes.get(bot.id)?.client !== client) return
+          runtime.status = status
+          this.emitSnapshot()
+          if (status.state === 'connected' && !wasConnected) {
+            wasConnected = true
+            void this.engine.flushPendingDeliveries(bot.id).catch((err) => {
+              this.log(`flushPendingDeliveries(${bot.id}) error: ${errText(err)}`)
+            })
+          } else if (status.state !== 'connected') {
+            wasConnected = false
+          }
         }
+      )
+    } catch (err) {
+      if (this.runtimes.get(bot.id)?.client === client) {
+        this.runtimes.delete(bot.id)
       }
-    )
+      await client.stop().catch(() => undefined)
+      throw err
+    }
+
+    if (this.isStaleConnect(bot.id, gen)) {
+      if (this.runtimes.get(bot.id)?.client === client) {
+        this.runtimes.delete(bot.id)
+      }
+      await client.stop().catch(() => undefined)
+      return
+    }
+
     runtime.status = client.getStatus()
-    this.emitSnapshot()
+    this.emitSnapshot({ immediate: true })
   }
 
   async disconnectBot(botId: string, emit = true): Promise<void> {
+    this.bumpBotGeneration(botId)
+    await this.withBotLifecycleLock(botId, () => this.disconnectBotInternal(botId, emit))
+  }
+
+  private async disconnectBotInternal(botId: string, emit: boolean): Promise<void> {
     const runtime = this.runtimes.get(botId)
     this.runtimes.delete(botId)
     if (runtime) await runtime.client.stop().catch(() => undefined)
-    if (emit) this.emitSnapshot()
+    if (emit) this.emitSnapshot({ immediate: true })
+  }
+
+  private bumpBotGeneration(botId: string): number {
+    const next = (this.connectGeneration.get(botId) ?? 0) + 1
+    this.connectGeneration.set(botId, next)
+    return next
+  }
+
+  private isStaleConnect(botId: string, gen: number): boolean {
+    return this.disposed || this.connectGeneration.get(botId) !== gen || !this.store.getBot(botId)
+  }
+
+  private withBotLifecycleLock<T>(botId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.botLifecycleChains.get(botId) ?? Promise.resolve()
+    const run = prev.then(fn, fn)
+    const tail = run.then(
+      () => undefined,
+      () => undefined
+    )
+    this.botLifecycleChains.set(botId, tail)
+    void tail.then(() => {
+      if (this.botLifecycleChains.get(botId) === tail) this.botLifecycleChains.delete(botId)
+    })
+    return run
   }
 
   async reconnectAll(botId?: string): Promise<void> {
@@ -436,7 +518,7 @@ export class BotManager {
         await this.connectBot(bot.id)
       })
     )
-    this.emitSnapshot()
+    this.emitSnapshot({ immediate: true })
   }
 
   // --- Config Backup Export & Safe Merge Import ---
@@ -560,7 +642,7 @@ export class BotManager {
     if (!runtime) throw new Error('机器人未连接')
     await runtime.client.refreshBotInfo({ force: true })
     runtime.status = runtime.client.getStatus()
-    this.emitSnapshot()
+    this.emitSnapshot({ immediate: true })
   }
 
   // --- Owner Pairing & Reuse ---
@@ -574,7 +656,7 @@ export class BotManager {
       await this.store.saveOwnerState(botId, { ...current, pendingCode: code })
       return code
     })
-    this.emitSnapshot()
+    this.emitSnapshot({ immediate: true })
     return { code: pendingCode.code, expiresAt: pendingCode.expiresAt }
   }
 
@@ -584,7 +666,7 @@ export class BotManager {
       if (!this.store.getBot(botId)) throw new Error(`机器人不存在: ${botId}`)
       await this.store.saveOwnerState(botId, {})
     })
-    this.emitSnapshot()
+    this.emitSnapshot({ immediate: true })
   }
 
   async prebindOwner(
@@ -613,7 +695,7 @@ export class BotManager {
       }
       await this.store.saveOwnerState(botId, {})
     })
-    this.emitSnapshot()
+    this.emitSnapshot({ immediate: true })
   }
 
   async copyOwnerFromBot(fromBotId: string, toBotId: string): Promise<void> {
@@ -639,7 +721,7 @@ export class BotManager {
         copiedFromBotId: fromBotId
       })
     })
-    this.emitSnapshot()
+    this.emitSnapshot({ immediate: true })
   }
 
   async updateOwnerName(botId: string, ownerName: string): Promise<void> {
@@ -650,7 +732,7 @@ export class BotManager {
       const current = this.store.getOwnerState(botId)
       await this.store.saveOwnerState(botId, { ...current, ownerName: clean || undefined })
     })
-    this.emitSnapshot()
+    this.emitSnapshot({ immediate: true })
   }
 
   // --- Delegated Request Engine Operations ---
@@ -699,8 +781,35 @@ export class BotManager {
     })
   }
 
-  emitSnapshot(): void {
-    this.onSnapshotChanged?.(this.getSnapshot())
+  emitSnapshot(options?: { immediate?: boolean }): void {
+    if (!this.onSnapshotChanged || this.disposed) return
+    if (options?.immediate) {
+      if (this.snapshotTimer) {
+        clearTimeout(this.snapshotTimer)
+        this.snapshotTimer = null
+      }
+      this.lastSnapshotEmitAt = Date.now()
+      this.onSnapshotChanged(this.getSnapshot())
+      return
+    }
+    const now = Date.now()
+    const elapsed = now - this.lastSnapshotEmitAt
+    if (elapsed >= this.snapshotThrottleMs && !this.snapshotTimer) {
+      this.lastSnapshotEmitAt = now
+      this.onSnapshotChanged(this.getSnapshot())
+      return
+    }
+    if (!this.snapshotTimer) {
+      const waitMs = Math.max(1, this.snapshotThrottleMs - elapsed)
+      this.snapshotTimer = setTimeout(() => {
+        this.snapshotTimer = null
+        if (this.disposed || !this.onSnapshotChanged) return
+        this.lastSnapshotEmitAt = Date.now()
+        this.onSnapshotChanged(this.getSnapshot())
+      }, waitMs)
+      const maybeUnref = this.snapshotTimer as unknown as { unref?: () => void }
+      maybeUnref.unref?.()
+    }
   }
 
   private serializeGuard<T>(fn: () => Promise<T>): Promise<T> {

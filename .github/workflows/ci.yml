@@ -7,6 +7,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   verify:
     name: Verify (Typecheck, Fast Tests, PBT, Replay)
@@ -28,9 +31,45 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Check manifest versions & shell syntax
+      - name: Check manifest versions, shell & Python fallback syntax
         run: |
           bash -n scripts/install.sh
+          python3 - <<'PYTEST'
+          import json, os, re, subprocess, tempfile
+          script = open("scripts/install.sh", encoding="utf-8").read()
+          m = re.search(r"python3 - [^\n]+<<'PY'\n(.*?)\nPY\b", script, re.S)
+          assert m, "Missing Python fallback heredoc in scripts/install.sh"
+          py_code = m.group(1)
+          compile(py_code, "scripts/install.sh:python_fallback", "exec")
+          with tempfile.TemporaryDirectory() as td:
+            sample = os.path.join(td, "sample.json")
+            out_dir = os.path.join(td, "out")
+            os.makedirs(out_dir)
+            with open(sample, "w", encoding="utf-8") as fh:
+              json.dump({
+                "error": {
+                  "code": "approval_required",
+                  "message": "Approval required",
+                  "data": {
+                    "fingerprint": "fp_test_123",
+                    "plugin": {"name": "Feishu Bots", "version": "0.1.3", "publisher": "yakwu"},
+                    "grants": {
+                      "execution": "worker",
+                      "executionDescription": "Node/Bun worker",
+                      "capabilities": [{"kind": "storage:own", "description": "Plugin storage"}],
+                      "contributions": [{"kind": "panel", "name": "Feishu Bots"}]
+                    }
+                  }
+                }
+              }, fh)
+            subprocess.run(["python3", "-c", py_code, sample, out_dir, "yakwu/orca-feishu-bots"], check=True)
+            assert open(os.path.join(out_dir, "error_code")).read() == "approval_required"
+            assert open(os.path.join(out_dir, "fingerprint")).read() == "fp_test_123"
+            assert "--approve fp_test_123" in open(os.path.join(out_dir, "approve_cmd")).read()
+            summary = open(os.path.join(out_dir, "summary")).read()
+            assert "Feishu Bots (0.1.3)" in summary and "storage:own" in summary
+          print("install.sh Python 3 fallback verified.")
+          PYTEST
           bun -e '
             const pkg = await Bun.file("package.json").json();
             const man = await Bun.file("orca-plugin.json").json();

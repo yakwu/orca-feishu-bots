@@ -213,6 +213,7 @@ export class BridgeStore {
   private dirtyDedupeRoot = false
   private dirtyBindingsRoot = false
   private dirtyRequestsRoot = false
+  private requestsRootIsV2 = false
 
   constructor(private readonly storage: KeyValueStorage) {
     this.legacyBindings = new BoundedCollection(storage, STORAGE_KEYS.bindings)
@@ -248,6 +249,10 @@ export class BridgeStore {
       this.storage.get(STORAGE_KEYS.requests),
       this.storage.get(STORAGE_KEYS.setup)
     ])
+
+    this.dirtyDedupeBots.clear(); this.dirtyBindingShards.clear(); this.dirtyHistoryShards.clear()
+    this.dirtyActive = false; this.dirtyDedupeRoot = false; this.dirtyBindingsRoot = false; this.dirtyRequestsRoot = false
+    this.requestsRootIsV2 = false
 
     this.botsMap.clear()
     if (Array.isArray(rawBots)) {
@@ -286,13 +291,17 @@ export class BridgeStore {
         if (idx <= 0) continue
         this.insertDedupeInMemory(key.slice(0, idx), key.slice(idx + 1), seenAt)
       }
+      for (const botId of this.dedupeByBot.keys()) this.dirtyDedupeBots.add(botId)
+      if (this.dedupeByBot.size > 0) this.dirtyDedupeRoot = true
     }
 
     // Load bindings (v2 16-shard OR legacy v1 BoundedCollection / plain array)
     this.bindingsMap.clear(); this.bindingBytes.clear(); this.bindingShardBytes.fill(2); this.persistedBindingShards.clear()
     for (const s of this.bindingShards) s.clear()
     let loadedBindings: JsonValue[] = []
+    let isV2Bindings = false
     if (isPlainObject(rawBindingsRoot) && rawBindingsRoot.v === 2 && Array.isArray(rawBindingsRoot.shards)) {
+      isV2Bindings = true
       const shards = rawBindingsRoot.shards.filter((n): n is number => typeof n === 'number' && n >= 0 && n < SHARD_COUNT)
       for (const s of shards) this.persistedBindingShards.add(s)
       const parts = await Promise.all(shards.map((s) => this.bindingCol(s).load()))
@@ -309,7 +318,9 @@ export class BridgeStore {
       this.bindingBytes.set(b.conversationKey, sz)
       this.bindingShardBytes[s] += sz
       this.bindingShards[s].add(b.conversationKey)
+      if (!isV2Bindings) this.dirtyBindingShards.add(s)
     }
+    if (!isV2Bindings && validBindings.length > 0) this.dirtyBindingsRoot = true
 
     // Load requests (v2 active + 16 history shards OR legacy v1 BoundedCollection)
     this.requestsMap.clear(); this.requestBytes.clear(); this.totalRequestBytes = 0
@@ -317,7 +328,10 @@ export class BridgeStore {
     this.persistedHistoryShards.clear()
     for (const s of this.historyShards) s.clear()
     let loadedRequests: JsonValue[] = []
+    let isV2Requests = false
     if (isPlainObject(rawRequestsRoot) && rawRequestsRoot.v === 2 && Array.isArray(rawRequestsRoot.shards)) {
+      isV2Requests = true
+      this.requestsRootIsV2 = true
       const shards = rawRequestsRoot.shards.filter((n): n is number => typeof n === 'number' && n >= 0 && n < SHARD_COUNT)
       for (const s of shards) this.persistedHistoryShards.add(s)
       const [activeItems, ...histParts] = await Promise.all([this.activeRequestsCol.load(), ...shards.map((s) => this.historyCol(s).load())])
@@ -332,10 +346,11 @@ export class BridgeStore {
     const postedReqs: BridgeRequestRecord[] = []
     for (const r of validReqs) {
       if (r.status === 'posted') postedReqs.push(r)
-      else this.indexRequestInMemory(r)
+      else this.indexRequestInMemory(r, !isV2Requests)
     }
     postedReqs.sort((a, b) => (a.postedAt ?? a.createdAt) - (b.postedAt ?? b.createdAt))
-    for (const r of postedReqs) this.indexRequestInMemory(r)
+    for (const r of postedReqs) this.indexRequestInMemory(r, !isV2Requests)
+    if (!isV2Requests && validReqs.length > 0) this.dirtyRequestsRoot = true
 
     this.setupState = isPlainObject(rawSetup) && typeof rawSetup.mcpLastSeenAt === 'number' ? { mcpLastSeenAt: rawSetup.mcpLastSeenAt } : {}
   }
@@ -359,6 +374,35 @@ export class BridgeStore {
     return this.enqueue(() => this.flushLocked())
   }
 
+  private collectNonEmptyShards(shards: readonly Set<string>[], persisted: ReadonlySet<number>): number[] {
+    const out = new Set<number>(persisted)
+    for (let s = 0; s < shards.length; s++) if (shards[s].size > 0) out.add(s)
+    return Array.from(out)
+  }
+
+  private async flushDedupeAll(): Promise<void> {
+    if (this.dirtyDedupeBots.size) {
+      const ops: Promise<void>[] = []
+      for (const botId of Array.from(this.dirtyDedupeBots)) {
+        const bucket = this.dedupeByBot.get(botId)
+        const tuples = bucket ? Array.from(bucket.entries.entries()) : []
+        ops.push(
+          writeBoundedValue(this.storage, this.dedupeBotKey(botId), tuples, bucket?.bytes ?? 2).then(() => {
+            this.dirtyDedupeBots.delete(botId)
+            if (!this.persistedDedupeBots.has(botId)) this.dirtyDedupeRoot = true
+          })
+        )
+      }
+      await Promise.all(ops)
+    }
+    if (this.dirtyDedupeRoot && this.dirtyDedupeBots.size === 0) {
+      const nextBots = Array.from(this.dedupeByBot.keys())
+      await writeBoundedValue(this.storage, STORAGE_KEYS.dedupe, { v: 2, bots: nextBots })
+      this.persistedDedupeBots = new Set(nextBots)
+      this.dirtyDedupeRoot = false
+    }
+  }
+
   private async flushLocked(): Promise<void> {
     const ops: Promise<void>[] = []
 
@@ -369,7 +413,7 @@ export class BridgeStore {
         ops.push(
           writeBoundedValue(this.storage, this.dedupeBotKey(botId), tuples, bucket?.bytes ?? 2).then(() => {
             this.dirtyDedupeBots.delete(botId)
-            if (!this.persistedDedupeBots.has(botId)) { this.persistedDedupeBots.add(botId); this.dirtyDedupeRoot = true }
+            if (!this.persistedDedupeBots.has(botId)) this.dirtyDedupeRoot = true
           })
         )
       }
@@ -382,7 +426,7 @@ export class BridgeStore {
         ops.push(
           this.bindingCol(s).save(items, this.bindingShardBytes[s]).then(() => {
             this.dirtyBindingShards.delete(s)
-            if (!this.persistedBindingShards.has(s)) { this.persistedBindingShards.add(s); this.dirtyBindingsRoot = true }
+            if (!this.persistedBindingShards.has(s)) this.dirtyBindingsRoot = true
           })
         )
       }
@@ -409,7 +453,7 @@ export class BridgeStore {
         ops.push(
           this.historyCol(s).save(items, bytes).then(() => {
             this.dirtyHistoryShards.delete(s)
-            if (!this.persistedHistoryShards.has(s)) { this.persistedHistoryShards.add(s); this.dirtyRequestsRoot = true }
+            if (!this.persistedHistoryShards.has(s)) this.dirtyRequestsRoot = true
           })
         )
       }
@@ -418,14 +462,27 @@ export class BridgeStore {
     if (ops.length) await Promise.all(ops)
 
     const rootOps: Promise<void>[] = []
-    if (this.dirtyDedupeRoot) {
-      rootOps.push(writeBoundedValue(this.storage, STORAGE_KEYS.dedupe, { v: 2, bots: Array.from(this.persistedDedupeBots) }).then(() => { this.dirtyDedupeRoot = false }))
+    if (this.dirtyDedupeRoot && this.dirtyDedupeBots.size === 0) {
+      const nextBots = Array.from(this.dedupeByBot.keys())
+      rootOps.push(writeBoundedValue(this.storage, STORAGE_KEYS.dedupe, { v: 2, bots: nextBots }).then(() => {
+        this.persistedDedupeBots = new Set(nextBots)
+        this.dirtyDedupeRoot = false
+      }))
     }
-    if (this.dirtyBindingsRoot) {
-      rootOps.push(writeBoundedValue(this.storage, STORAGE_KEYS.bindings, { v: 2, shards: Array.from(this.persistedBindingShards) }).then(() => { this.dirtyBindingsRoot = false }))
+    if (this.dirtyBindingsRoot && this.dirtyBindingShards.size === 0) {
+      const nextShards = this.collectNonEmptyShards(this.bindingShards, this.persistedBindingShards)
+      rootOps.push(writeBoundedValue(this.storage, STORAGE_KEYS.bindings, { v: 2, shards: nextShards }).then(() => {
+        for (const s of nextShards) this.persistedBindingShards.add(s)
+        this.dirtyBindingsRoot = false
+      }))
     }
-    if (this.dirtyRequestsRoot) {
-      rootOps.push(writeBoundedValue(this.storage, STORAGE_KEYS.requests, { v: 2, shards: Array.from(this.persistedHistoryShards) }).then(() => { this.dirtyRequestsRoot = false }))
+    if (this.dirtyRequestsRoot && this.dirtyHistoryShards.size === 0 && !this.dirtyActive) {
+      const nextShards = this.collectNonEmptyShards(this.historyShards, this.persistedHistoryShards)
+      rootOps.push(writeBoundedValue(this.storage, STORAGE_KEYS.requests, { v: 2, shards: nextShards }).then(() => {
+        for (const s of nextShards) this.persistedHistoryShards.add(s)
+        this.dirtyRequestsRoot = false
+        this.requestsRootIsV2 = true
+      }))
     }
     if (rootOps.length) await Promise.all(rootOps)
   }
@@ -469,9 +526,12 @@ export class BridgeStore {
       const bucket = this.dedupeByBot.get(botId)
       if (bucket) { this.totalDedupeCount -= bucket.entries.size; this.dedupeByBot.delete(botId) }
       this.dirtyDedupeBots.delete(botId)
-      if (this.persistedDedupeBots.delete(botId)) {
+      if (this.persistedDedupeBots.has(botId)) {
         await this.storage.delete(this.dedupeBotKey(botId)).catch(() => undefined)
-        await writeBoundedValue(this.storage, STORAGE_KEYS.dedupe, { v: 2, bots: Array.from(this.persistedDedupeBots) }).catch(() => undefined)
+        this.dirtyDedupeRoot = true
+        await this.flushDedupeAll().catch(() => undefined)
+      } else if (bucket && this.dirtyDedupeRoot) {
+        await this.flushDedupeAll().catch(() => undefined)
       }
       return true
     })
@@ -546,14 +606,19 @@ export class BridgeStore {
   }
 
   private async flushSingleDedupeBot(botId: string): Promise<void> {
+    if (this.dirtyDedupeBots.size > 1 || (this.dirtyDedupeBots.size === 1 && !this.dirtyDedupeBots.has(botId))) {
+      await this.flushDedupeAll()
+      return
+    }
     const bucket = this.dedupeByBot.get(botId)
     const tuples = bucket ? Array.from(bucket.entries.entries()) : []
     await writeBoundedValue(this.storage, this.dedupeBotKey(botId), tuples, bucket?.bytes ?? 2)
     this.dirtyDedupeBots.delete(botId)
-    if (!this.persistedDedupeBots.has(botId)) {
-      this.persistedDedupeBots.add(botId)
+    if (!this.persistedDedupeBots.has(botId) || this.dirtyDedupeRoot) {
+      const nextBots = Array.from(this.dedupeByBot.keys())
+      await writeBoundedValue(this.storage, STORAGE_KEYS.dedupe, { v: 2, bots: nextBots })
+      this.persistedDedupeBots = new Set(nextBots)
       this.dirtyDedupeRoot = false
-      await writeBoundedValue(this.storage, STORAGE_KEYS.dedupe, { v: 2, bots: Array.from(this.persistedDedupeBots) })
     }
   }
 
@@ -663,7 +728,7 @@ export class BridgeStore {
     else this.activeBindingRefs.set(conversationKey, next)
   }
 
-  private indexRequestInMemory(record: BridgeRequestRecord): void {
+  private indexRequestInMemory(record: BridgeRequestRecord, markDirty = true): void {
     const id = record.requestId
     const prev = this.requestsMap.get(id)
     const prevBytes = this.requestBytes.get(id) ?? 0
@@ -680,24 +745,26 @@ export class BridgeStore {
       if (prev && !wasPosted) {
         this.activeRequestIds.delete(id)
         this.adjustActiveBindingRef(prev.conversationKey, -1)
-        this.dirtyActive = true
+        if (markDirty) this.dirtyActive = true
       }
       this.postedOrder.delete(id)
       this.postedOrder.set(id, record.postedAt ?? record.createdAt)
       this.historyShards[shard].add(id)
-      this.dirtyHistoryShards.add(shard)
-      if (!this.persistedHistoryShards.has(shard)) this.dirtyRequestsRoot = true
+      if (markDirty) {
+        this.dirtyHistoryShards.add(shard)
+        if (!this.persistedHistoryShards.has(shard)) this.dirtyRequestsRoot = true
+      }
     } else {
       if (!prev || wasPosted) {
         if (wasPosted) {
           this.postedOrder.delete(id)
           this.historyShards[shard].delete(id)
-          this.dirtyHistoryShards.add(shard)
+          if (markDirty) this.dirtyHistoryShards.add(shard)
         }
         this.activeRequestIds.add(id)
         this.adjustActiveBindingRef(record.conversationKey, 1)
       }
-      this.dirtyActive = true
+      if (markDirty) this.dirtyActive = true
     }
 
     // O(1) oldest-first eviction of posted history records (only when writing posted records)
@@ -713,7 +780,7 @@ export class BridgeStore {
         this.requestBytes.delete(oldestId)
         const oldShard = shardOf(oldestId)
         this.historyShards[oldShard].delete(oldestId)
-        this.dirtyHistoryShards.add(oldShard)
+        if (markDirty) this.dirtyHistoryShards.add(oldShard)
         if (old?.botId && old.messageId) this.messageRequestKeys.delete(dedupeKey(old.botId, old.messageId))
       }
     }
@@ -723,10 +790,10 @@ export class BridgeStore {
     return this.enqueue(async () => {
       await this.load()
       const compacted = compactRequest(cloneRequest(record))
-      this.indexRequestInMemory(compacted)
-      if (!this.persistedHistoryShards.size && !this.dirtyRequestsRoot) this.dirtyRequestsRoot = true
-      // Durable boundary: immediately flush new received/notify record.
-      if (compacted.status === 'posted') await this.flushLocked()
+      this.indexRequestInMemory(compacted, true)
+      if (!this.requestsRootIsV2) this.dirtyRequestsRoot = true
+      // Durable boundary: immediately flush new received/notify record (and complete v1->v2 migration if pending).
+      if (compacted.status === 'posted' || this.dirtyHistoryShards.size > 0) await this.flushLocked()
       else await this.flushActiveOnly()
       return cloneRequest(compacted)
     })
@@ -741,10 +808,11 @@ export class BridgeStore {
       const current = this.requestsMap.get(requestId)
       if (!current) return null
       const updated = compactRequest(updater(cloneRequest(current)))
-      this.indexRequestInMemory(updated)
+      this.indexRequestInMemory(updated, true)
+      if (!this.requestsRootIsV2) this.dirtyRequestsRoot = true
       // Critical persistence boundary: flush immediately on terminal/posted/error states;
       // coalesce high-frequency intermediate states (`dispatched`, `progress`, reactionId) in 80ms window.
-      if (updated.status === 'posted' || updated.deliveryBlocked) {
+      if (updated.status === 'posted' || updated.deliveryBlocked || this.dirtyHistoryShards.size > 0) {
         this.cancelFlushTimer()
         await this.flushLocked()
       } else if (updated.outcome || updated.deliveryError) {
@@ -757,18 +825,27 @@ export class BridgeStore {
   }
 
   private async flushActiveOnly(): Promise<void> {
-    if (!this.dirtyActive) return
-    const activeItems: BridgeRequestRecord[] = []
-    let activeBytes = 2
-    for (const id of this.activeRequestIds) {
-      const r = this.requestsMap.get(id)
-      if (r) { activeItems.push(r); activeBytes += (this.requestBytes.get(id) ?? serializedBytes(r)) + 1 }
+    if (this.dirtyHistoryShards.size > 0) {
+      await this.flushLocked()
+      return
     }
-    await this.activeRequestsCol.save(activeItems, activeBytes)
-    this.dirtyActive = false
+    if (!this.dirtyActive && !this.dirtyRequestsRoot) return
+    if (this.dirtyActive) {
+      const activeItems: BridgeRequestRecord[] = []
+      let activeBytes = 2
+      for (const id of this.activeRequestIds) {
+        const r = this.requestsMap.get(id)
+        if (r) { activeItems.push(r); activeBytes += (this.requestBytes.get(id) ?? serializedBytes(r)) + 1 }
+      }
+      await this.activeRequestsCol.save(activeItems, activeBytes)
+      this.dirtyActive = false
+    }
     if (this.dirtyRequestsRoot) {
-      await writeBoundedValue(this.storage, STORAGE_KEYS.requests, { v: 2, shards: Array.from(this.persistedHistoryShards) })
+      const nextShards = this.collectNonEmptyShards(this.historyShards, this.persistedHistoryShards)
+      await writeBoundedValue(this.storage, STORAGE_KEYS.requests, { v: 2, shards: nextShards })
+      for (const s of nextShards) this.persistedHistoryShards.add(s)
       this.dirtyRequestsRoot = false
+      this.requestsRootIsV2 = true
     }
   }
 }

@@ -14,6 +14,7 @@ interface RuntimeDescriptor {
 }
 
 const RUNTIME_PATH = process.env.ORCA_FEISHU_BOTS_RUNTIME || join(homedir(), '.orca-feishu-bots', 'runtime.json')
+const REQUEST_TIMEOUT_MS = 30_000
 let cachedRuntime: RuntimeDescriptor | null = null
 
 const send = (msg: Record<string, unknown>): void => {
@@ -39,22 +40,26 @@ async function loadRuntime(force = false): Promise<RuntimeDescriptor> {
 async function forwardToWorker(msg: Record<string, unknown>): Promise<Record<string, unknown>> {
   for (let attempt = 0; attempt < 2; attempt++) {
     const rt = await loadRuntime(attempt > 0)
+    let res: Response
     try {
-      const res = await fetch(`${rt.callbackUrl}/mcp`, {
+      res = await fetch(`${rt.callbackUrl}/mcp`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${rt.token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify(msg)
+        body: JSON.stringify(msg),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
       })
-      if (res.status === 401 && attempt === 0) {
-        cachedRuntime = null
-        continue
-      }
-      if (!res.ok) throw new Error(`Worker /mcp returned HTTP ${res.status}`)
-      return (await res.json()) as Record<string, unknown>
     } catch (err) {
       cachedRuntime = null
-      if (attempt === 1) throw err
+      const isTimeout = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')
+      if (isTimeout || attempt === 1) throw err
+      continue
     }
+    if (res.status === 401 && attempt === 0) {
+      cachedRuntime = null
+      continue
+    }
+    if (!res.ok) throw new Error(`Worker /mcp returned HTTP ${res.status}`)
+    return (await res.json()) as Record<string, unknown>
   }
   throw new Error('Failed to reach Orca Feishu Bots worker')
 }

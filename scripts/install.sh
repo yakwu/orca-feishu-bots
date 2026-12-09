@@ -82,37 +82,103 @@ inspect_orca_json() {
       w("error_code", err.code); w("error_message", err.message || data?.message); w("fingerprint", fp); w("approve_cmd", cmd); w("summary", lines.filter(Boolean).join("\n"));
     ' "$json_file" "$out_dir" "$target"
   else
-    python3 -c '
+    python3 - "$json_file" "$out_dir" "$target" <<'PY'
 import json, os, re, sys
+
 f, out, target = sys.argv[1:4]
 raw = open(f, encoding="utf-8").read() if os.path.exists(f) else ""
-try: data = json.loads(raw)
-except Exception: data = {}
+try:
+    data = json.loads(raw)
+except Exception:
+    data = {}
 d = data if isinstance(data, dict) else {}
 err = d.get("error") if isinstance(d.get("error"), dict) else {}
 ed = err.get("data") if isinstance(err.get("data"), dict) else {}
-fp = next((v.strip() for v in (ed.get("fingerprint"), ed.get("approvalFingerprint"), err.get("fingerprint"), err.get("approvalFingerprint"), (d.get("approval") or {}).get("fingerprint") if isinstance(d.get("approval"), dict) else None, d.get("fingerprint")) if isinstance(v, str) and v.strip()), "")
+approval = d.get("approval") if isinstance(d.get("approval"), dict) else {}
+
+fp = next(
+    (
+        v.strip()
+        for v in (
+            ed.get("fingerprint"),
+            ed.get("approvalFingerprint"),
+            err.get("fingerprint"),
+            err.get("approvalFingerprint"),
+            approval.get("fingerprint"),
+            d.get("fingerprint"),
+        )
+        if isinstance(v, str) and v.strip()
+    ),
+    "",
+)
 if not fp:
-  for t in (ed.get("approveCommand"), ed.get("command"), err.get("approveCommand"), err.get("command"), err.get("message"), d.get("message"), raw):
-    m = re.search(r"--approve\s+([A-Za-z0-9._:-]+)", t) if isinstance(t, str) else None
-    if m: fp = m.group(1); break
-cmd = next((v.strip() for v in (ed.get("approveCommand"), ed.get("command"), err.get("approveCommand"), err.get("command")) if isinstance(v, str) and "--approve" in v), f"orca plugin install {target} --approve {fp} --json" if fp else "")
+    for t in (
+        ed.get("approveCommand"),
+        ed.get("command"),
+        err.get("approveCommand"),
+        err.get("command"),
+        err.get("message"),
+        d.get("message"),
+        raw,
+    ):
+        m = re.search(r"--approve\s+([A-Za-z0-9._:-]+)", t) if isinstance(t, str) else None
+        if m:
+            fp = m.group(1)
+            break
+
+cmd = next(
+    (
+        v.strip()
+        for v in (
+            ed.get("approveCommand"),
+            ed.get("command"),
+            err.get("approveCommand"),
+            err.get("command"),
+        )
+        if isinstance(v, str) and "--approve" in v
+    ),
+    f"orca plugin install {target} --approve {fp} --json" if fp else "",
+)
 pl = ed.get("plugin") if isinstance(ed.get("plugin"), dict) else (d.get("plugin") if isinstance(d.get("plugin"), dict) else {})
 gr = next((x for x in (ed.get("grants"), err.get("grants"), pl.get("grants"), d.get("grants")) if isinstance(x, dict)), {})
-lines = [f"Plugin: {pl.get(\"name\") or ed.get(\"name\") or \"Feishu Bots\"}" + (f" ({pl.get(\"version\") or ed.get(\"version\")})" if (pl.get("version") or ed.get("version")) else "")]
-if ed.get("publisher") or pl.get("publisher"): lines.append(f"Publisher: {ed.get(\"publisher\") or pl.get(\"publisher\")}")
-if ed.get("repository") or pl.get("repository"): lines.append(f"Repository: {ed.get(\"repository\") or pl.get(\"repository\")}")
-if gr.get("execution"): lines.append(f"Execution: {gr[\"execution\"]}" + (f" — {gr.get(\"executionDescription\")}" if gr.get("executionDescription") else ""))
-for lbl, items, sub in (("Capabilities", gr.get("capabilities") or ed.get("capabilities"), "description"), ("Contributions", gr.get("contributions") or ed.get("contributions"), "name")):
-  if isinstance(items, list) and items:
-    lines.append(f"{lbl}:")
-    for c in items:
-      if isinstance(c, str): lines.append(f"  - {c}")
-      elif isinstance(c, dict) and c.get("kind"): lines.append(f"  - {c[\"kind\"]}" + (f": {c.get(sub)}" if c.get(sub) else ""))
-if fp: lines.append(f"Approval fingerprint: {fp}")
-for k, v in (("error_code", err.get("code")), ("error_message", err.get("message") or d.get("message")), ("fingerprint", fp), ("approve_cmd", cmd), ("summary", "\n".join(lines))):
-  open(os.path.join(out, k), "w", encoding="utf-8").write(v if isinstance(v, str) else "")
-' "$json_file" "$out_dir" "$target"
+
+name = pl.get("name") or ed.get("name") or "Feishu Bots"
+ver = pl.get("version") or ed.get("version")
+lines = [f"Plugin: {name}" + (f" ({ver})" if ver else "")]
+pub = ed.get("publisher") or pl.get("publisher")
+if pub:
+    lines.append(f"Publisher: {pub}")
+repo = ed.get("repository") or pl.get("repository")
+if repo:
+    lines.append(f"Repository: {repo}")
+if gr.get("execution"):
+    desc = gr.get("executionDescription")
+    lines.append(f"Execution: {gr['execution']}" + (f" — {desc}" if desc else ""))
+for lbl, items, sub in (
+    ("Capabilities", gr.get("capabilities") or ed.get("capabilities"), "description"),
+    ("Contributions", gr.get("contributions") or ed.get("contributions"), "name"),
+):
+    if isinstance(items, list) and items:
+        lines.append(f"{lbl}:")
+        for c in items:
+            if isinstance(c, str):
+                lines.append(f"  - {c}")
+            elif isinstance(c, dict) and c.get("kind"):
+                sub_val = c.get(sub)
+                lines.append(f"  - {c['kind']}" + (f": {sub_val}" if sub_val else ""))
+if fp:
+    lines.append(f"Approval fingerprint: {fp}")
+
+for k, v in (
+    ("error_code", err.get("code")),
+    ("error_message", err.get("message") or d.get("message")),
+    ("fingerprint", fp),
+    ("approve_cmd", cmd),
+    ("summary", "\n".join(lines)),
+):
+    with open(os.path.join(out, k), "w", encoding="utf-8") as fh:
+        fh.write(v if isinstance(v, str) else "")
+PY
   fi
 }
 

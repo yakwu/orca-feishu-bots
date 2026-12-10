@@ -1,5 +1,5 @@
 // Activity Tab (`动态`): segmented switcher (`请求流` | `用量统计`) + multi-dimension filtered RequestFeed.
-import { Badge, Box, Button, Collapsible, EmptyState, IconButton, Input, KeyValue, read, RelativeTime, Row, Select, Spinner, Stack, Text, type KeyValueItem, type Tone } from 'orca'
+import { Badge, Box, Button, Collapsible, EmptyState, Input, KeyValue, read, RelativeTime, Row, Select, Spinner, Stack, Text, type KeyValueItem, type Tone } from 'orca'
 import { formatCostUsd, formatTokenCount } from '../core/pricing'
 import type {
   BridgeSnapshot,
@@ -163,12 +163,13 @@ export function RequestUsageDetails(props: { req: RequestSummary }) {
     }))
   ]
 
+  const hasCallChain = (usage.nodes?.length ?? 0) > 1
   const title = `用量拆解 · ${formatTokenCount(usage.total.total)} tok${
     usage.downstream.total > 0 ? `（含下游 ${formatTokenCount(usage.downstream.total)}）` : ''
-  } · ${formatCostUsd(usage.costUsd, Boolean(usage.hasUnpricedModels))}`
+  }${hasCallChain ? ` · ${usage.nodes!.length - 1} 下游节点` : ''} · ${formatCostUsd(usage.costUsd, Boolean(usage.hasUnpricedModels))}`
 
   return (
-    <Collapsible title={title} defaultOpen={false}>
+    <Collapsible title={title} defaultOpen={hasCallChain}>
       <Stack gap="xs">
         <KeyValue label="请求用量明细" items={summaryItems} />
         {usage.nodes && usage.nodes.length > 0 ? (
@@ -363,7 +364,7 @@ export function RequestFeed(props: { snapshot: BridgeSnapshot }) {
                         </Text>
                       ) : null}
                       <Text size="xs" muted><RelativeTime at={req.createdAt} format="short" /></Text>
-                      <IconButton icon="file-text" label="会话上下文" tooltip="会话上下文" size="xs" variant="ghost" onPress={() => openConversation(req)} />
+                      <Button size="xs" variant="ghost" icon="file-text" onPress={() => openConversation(req)}>会话</Button>
                     </Row>
                   </Row>
                   {req.promptSummary ? <Text size="xs" truncate>{req.promptSummary}</Text> : null}

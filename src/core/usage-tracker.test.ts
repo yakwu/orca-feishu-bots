@@ -5,10 +5,13 @@ import { DatabaseSync } from 'node:sqlite'
 import { afterEach, assert, describe, test } from 'orca/testing'
 import {
   botDirFromLogPath,
+  extractFeishuToolReply,
   orderCallTree,
   parseAntigravitySessionLog,
   parseClaudeSessionLog,
   parseCodexSessionLog,
+  readableNodeNameFromWorkspace,
+  unwrapFeishuBridgePrompt,
   UsageTracker
 } from './usage-tracker'
 
@@ -1058,6 +1061,61 @@ describe('UsageTracker local session context (read-only drill-down)', () => {
     const none = await tracker.readSessionContext('sid-unknown', 'req_x')
     assert.equal(none.source, 'none')
   })
+
+  test('extracts MCP tool-call replies, filters NO_REPLY, and unwraps bridge webhook prompts', async () => {
+    const root = await makeTempDir()
+    const appData = join(root, 'appdata')
+    await mkdir(appData, { recursive: true })
+    const dbPath = join(appData, 'agent-session-domain.db')
+    createSessionDb(dbPath, [
+      { sessionId: 'sid-mcp', nativeId: 'unused', record: { provider: 'claude', location: { executionHostId: 'local' } } }
+    ])
+    const db = new DatabaseSync(dbPath)
+    db.exec(`CREATE TABLE journal_items (
+      session_id TEXT, kind TEXT, message_role TEXT, hidden INTEGER DEFAULT 0, root INTEGER DEFAULT 1, sequence INTEGER, payload_json TEXT
+    )`)
+    const add = db.prepare('INSERT INTO journal_items (session_id, kind, message_role, sequence, payload_json) VALUES (?, ?, ?, ?, ?)')
+    const msg = (role: string, text: string, at: number) =>
+      JSON.stringify({ observedAt: at, body: { kind: 'message', role, blocks: [{ type: 'text', text }] } })
+    const tool = (name: string, input: Record<string, unknown>, at: number) =>
+      JSON.stringify({ observedAt: at, body: { kind: 'tool-call', name, input } })
+
+    const wrappedPrompt = [
+      '你正在处理一条来自飞书桥接插件（Feishu Bots）的用户请求。',
+      '<<<',
+      'body.request_id: "req_mcp_1"',
+      'body.conversation_key: "conv_1"',
+      'body.text: "帮我看下 PR #18 的进展\\n顺便检查 CI"',
+      '>>>'
+    ].join('\n')
+
+    add.run('sid-mcp', 'message', 'user', 1, msg('user', wrappedPrompt, 100))
+    add.run('sid-mcp', 'tool-call', null, 2, tool('mcp__feishu-bots__feishu', { op: 'ctx', id: 'req_mcp_1' }, 101))
+    add.run('sid-mcp', 'tool-call', null, 3, tool('mcp__feishu-bots__feishu', { op: 'done', id: 'req_mcp_1', t: 'PR #18 已合入，CI 全绿。' }, 102))
+    add.run('sid-mcp', 'message', 'assistant', 4, msg('assistant', 'NO_REPLY', 103))
+    add.run(
+      'sid-mcp',
+      'tool-call',
+      null,
+      5,
+      tool('execute', { ServerName: 'feishu-bots_946d66d3', ToolName: 'feishu', Arguments: { op: 'notify', ck: 'conv_1', t: '后续发布已完成。' } }, 104)
+    )
+    db.close()
+
+    const tracker = new UsageTracker({ orcaAppDataDir: appData, claudeConfigDir: join(root, 'c'), orcaBotsDir: join(root, 'b') })
+    const res = await tracker.readSessionContext('sid-mcp', 'req_mcp_1')
+    assert.equal(res.source, 'journal')
+    assert.deepEqual(res.messages, [
+      { role: 'user', text: '帮我看下 PR #18 的进展\n顺便检查 CI', at: 100 },
+      { role: 'assistant', text: 'PR #18 已合入，CI 全绿。', at: 102 },
+      { role: 'assistant', text: '后续发布已完成。', at: 104 }
+    ])
+
+    // Direct helper coverage
+    assert.equal(extractFeishuToolReply({ name: 'feishu_bots_complete', input: { answer: 'ok' } }), 'ok')
+    assert.equal(extractFeishuToolReply({ name: 'mcp__feishu-bots__feishu', input: { op: 'prog', t: 'working' } }), null)
+    assert.equal(unwrapFeishuBridgePrompt('普通消息不改动'), '普通消息不改动')
+  })
 })
 
 describe('UsageTracker call-chain helpers', () => {
@@ -1097,6 +1155,111 @@ describe('UsageTracker call-chain helpers', () => {
     )
     const parsed = await parseAntigravitySessionLog(logOf(ids[0]), { anchorMarker: 'req_agy_nest', agySessionsDir: join(root, 'agy-sessions') })
     assert.deepEqual(parsed.subagentNodes.map((n) => [n.id, n.parentId ?? null]), [[`agy:${ids[2]}`, null]])
+  })
+
+  test('readableNodeNameFromWorkspace extracts bot names and worktree repo/branch labels', () => {
+    const botMap = new Map([['bot-3', { name: '开发专家' }]])
+    assert.equal(readableNodeNameFromWorkspace('id1::/Users/me/.orca/bots/bot-3', botMap), '开发专家')
+    assert.equal(readableNodeNameFromWorkspace('d8c2::/Users/me/orca/workspaces/orca-feishu-bots/ropefish', botMap), 'orca-feishu-bots/ropefish')
+    assert.equal(readableNodeNameFromWorkspace('folder:56275583-3f8a-49c4-b7a7-396e2af64099', botMap), undefined)
+  })
+
+  test('resolves run:/dispatch: handoff targets and captures early Antigravity workers across rotated transcripts', async () => {
+    const root = await makeTempDir()
+    const appData = join(root, 'appdata')
+    const botsDir = join(root, 'bots')
+    const agyDir = join(appData, 'agy-sessions')
+    const claudeDir = join(root, 'claude')
+    await mkdir(appData, { recursive: true })
+    await mkdir(join(botsDir, 'bot-dev'), { recursive: true })
+    await writeFile(join(botsDir, 'bot-dev', 'bot.json'), JSON.stringify({ id: 'bd', name: '开发专家', agent: 'antigravity' }), 'utf8')
+
+    // Primary Antigravity transcript rotated at 10:10 (request was created at 10:00, early worker dispatched at 10:02)
+    const agyBrain = join(agyDir, 'acc1', 'brain')
+    const writeAgy = async (convId: string, lines: string[]) => {
+      const dir = join(agyBrain, convId, '.system_generated', 'logs')
+      await mkdir(dir, { recursive: true })
+      await writeFile(join(dir, 'transcript.jsonl'), lines.join('\n'), 'utf8')
+    }
+    const primaryConv = 'aaaaaaaa-1111-4111-8111-111111111111'
+    const workerConv = 'bbbbbbbb-2222-4222-8222-222222222222'
+    const runTargetConv = 'cccccccc-3333-4333-8333-333333333333'
+    const dispTargetConv = 'dddddddd-4444-4444-8444-444444444444'
+
+    await writeAgy(primaryConv, [
+      JSON.stringify({ step_index: 0, type: 'USER_INPUT', created_at: '2026-12-09T10:10:00Z', content: 'req_rot_1 resumed' }),
+      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', created_at: '2026-12-09T10:10:05Z', model: 'gemini-4-neon', input_tokens: 1000, output_tokens: 100 })
+    ])
+    await writeAgy(workerConv, [
+      JSON.stringify({ step_index: 0, type: 'PLANNER_RESPONSE', created_at: '2026-12-09T10:03:00Z', model: 'gemini-4-neon', input_tokens: 2000, output_tokens: 200 })
+    ])
+    await writeAgy(runTargetConv, [
+      JSON.stringify({ step_index: 0, type: 'PLANNER_RESPONSE', created_at: '2026-12-09T10:04:00Z', model: 'gemini-4-neon', input_tokens: 500, output_tokens: 50 })
+    ])
+    await writeAgy(dispTargetConv, [
+      JSON.stringify({ step_index: 0, type: 'PLANNER_RESPONSE', created_at: '2026-12-09T10:05:00Z', model: 'gemini-4-neon', input_tokens: 300, output_tokens: 30 })
+    ])
+
+    const reqCreatedMs = Date.parse('2026-12-09T10:00:00Z')
+    createSessionDb(join(appData, 'agent-session-domain.db'), [
+      { sessionId: 'sid-primary', nativeId: primaryConv, record: { provider: 'antigravity', location: { executionHostId: 'local' }, createdAt: reqCreatedMs, updatedAt: reqCreatedMs + 700_000 } },
+      { sessionId: 'sid-early-worker', nativeId: workerConv, record: { provider: 'antigravity', location: { executionHostId: 'local', workspaceId: 'ws1::/Users/me/orca/workspaces/orca-feishu-bots/tripodfish' }, createdAt: reqCreatedMs + 120_000, updatedAt: reqCreatedMs + 200_000 } },
+      { sessionId: 'sid-run-bot', nativeId: runTargetConv, record: { provider: 'antigravity', location: { executionHostId: 'local', workspaceId: 'ws2::/Users/me/.orca/bots/bot-dev' }, createdAt: reqCreatedMs + 180_000, updatedAt: reqCreatedMs + 240_000 } },
+      { sessionId: 'sid-disp-worker', nativeId: dispTargetConv, record: { provider: 'antigravity', location: { executionHostId: 'local', workspaceId: 'ws3::/Users/me/orca/workspaces/orca-feishu-bots/ropefish' }, createdAt: reqCreatedMs + 240_000, updatedAt: reqCreatedMs + 300_000 } }
+    ])
+
+    const odb = createOrchestrationDb(join(appData, 'orchestration.db'))
+    odb.exec(`
+      CREATE TABLE runs (
+        id TEXT PRIMARY KEY,
+        coordinator_orca_session_id TEXT,
+        coordinator_handle TEXT
+      );
+    `)
+    odb.prepare('INSERT INTO runs (id, coordinator_orca_session_id) VALUES (?, ?)').run('run_target_1', 'sid-run-bot')
+    odb.prepare('INSERT INTO dispatch_contexts (id, task_id, creator_orca_session_id, assignee_orca_session_id, host_scope, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+      'ctx_early_1', 'task_early_1', 'sid-primary', 'sid-early-worker', 'local', 'completed', '2026-12-09 10:02:00'
+    )
+    odb.prepare('INSERT INTO dispatch_contexts (id, task_id, creator_orca_session_id, assignee_orca_session_id, host_scope, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+      'ctx_handoff_target', 'task_ht', 'sid-other', 'sid-disp-worker', 'local', 'completed', '2026-12-09 10:01:00'
+    )
+    odb.prepare('INSERT INTO messages (id, type, from_handle, to_handle, created_at) VALUES (?, ?, ?, ?, ?)').run(
+      'msg_run_1', 'handoff', 'orca_session_id:sid-primary', 'run:run_target_1', '2026-12-09 10:03:00'
+    )
+    odb.prepare('INSERT INTO messages (id, type, from_handle, to_handle, created_at) VALUES (?, ?, ?, ?, ?)').run(
+      'msg_disp_1', 'question', 'orca_session_id:sid-primary', 'dispatch:ctx_handoff_target', '2026-12-09 10:04:00'
+    )
+    odb.close()
+
+    const tracker = new UsageTracker({
+      orcaAppDataDir: appData,
+      orcaBotsDir: botsDir,
+      claudeConfigDir: claudeDir,
+      codexHomeDir: join(root, 'codex'),
+      agySessionsDir: agyDir,
+      maxFallbackFiles: 0,
+      now: () => reqCreatedMs + 900_000
+    })
+
+    const res = await tracker.attributeRequest({
+      requestId: 'req_rot_1',
+      targetBot: '开发专家',
+      createdAt: reqCreatedMs,
+      completedAt: reqCreatedMs + 700_000,
+      status: 'posted'
+    })
+
+    assert.equal(res.primary.total, 1100)
+    assert.equal(res.downstream.total, 3080) // 2200 + 550 + 330
+    assert.deepEqual(
+      res.nodes?.map((n) => [n.role, n.name, n.depth]),
+      [
+        ['primary', '开发专家', 0],
+        ['worker', 'orca-feishu-bots/tripodfish', 1],
+        ['handoff', '开发专家', 1],
+        ['question', 'orca-feishu-bots/ropefish', 1]
+      ]
+    )
   })
 })
 

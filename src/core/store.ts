@@ -164,6 +164,8 @@ export class BoundedCollection {
 
 export const dedupeKey = (botId: string, messageId: string): string => `${botId}:${messageId}`
 
+const STORED_POSTED_TEXT_LIMIT = 8_000
+
 function compactRequest(record: BridgeRequestRecord): BridgeRequestRecord {
   const posted = record.status === 'posted'
   const preview = (text: string | undefined, limit: number): string | undefined =>
@@ -176,14 +178,14 @@ function compactRequest(record: BridgeRequestRecord): BridgeRequestRecord {
     : []
   const { finalAnswer: rawFinal, errorMessage: rawError, deliveryError: rawDelivery, relayError: rawRelayError, ...rest } = record
   const isDeepCompact = Boolean(record.compacted)
-  const finalAnswer = preview(rawFinal, isDeepCompact ? 48 : posted ? 120 : CARD_TEXT_LIMITS.answer)
+  const finalAnswer = preview(rawFinal, isDeepCompact ? 48 : posted ? STORED_POSTED_TEXT_LIMIT : CARD_TEXT_LIMITS.answer)
   const errorMessage = preview(rawError, isDeepCompact ? 80 : posted ? 200 : CARD_TEXT_LIMITS.error)
   const deliveryError = preview(rawDelivery, isDeepCompact ? 120 : 240)
   const relayError = preview(rawRelayError, isDeepCompact ? 120 : 240)
   return {
     ...rest,
     rawText: posted || isDeepCompact ? '' : (preview(record.rawText, CARD_TEXT_LIMITS.prompt) ?? ''),
-    promptText: preview(record.promptText || record.rawText, isDeepCompact ? 40 : posted ? 80 : CARD_TEXT_LIMITS.prompt) ?? '',
+    promptText: preview(record.promptText || record.rawText, isDeepCompact ? 40 : posted ? STORED_POSTED_TEXT_LIMIT : CARD_TEXT_LIMITS.prompt) ?? '',
     progressHistory: isDeepCompact ? [] : progressHistory,
     ...(finalAnswer !== undefined ? { finalAnswer } : {}),
     ...(errorMessage !== undefined ? { errorMessage } : {}),

@@ -467,6 +467,9 @@ export async function openConversation(req: RequestSummary): Promise<void> {
   set(localContextAtom, null)
   set(noticeAtom, null)
   set(routeAtom, 'conversation')
+  if (read(snapshotAtom)?.settings.enableUsageAttribution !== false && req.kind !== 'notify') {
+    void loadLocalContext()
+  }
   try {
     const detail = await plugin.request('conversation.get', { requestId: req.requestId })
     if (read(conversationRequestAtom)?.requestId === req.requestId) set(conversationDetailAtom, detail)

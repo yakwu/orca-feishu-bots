@@ -630,7 +630,10 @@ export class BotManager {
     const relayHops = all.filter((r) => (r.rootRequestId ?? r.requestId) === rootId)
     return {
       conversationKey: rec.conversationKey,
-      items: all.filter((r) => r.conversationKey === rec.conversationKey).slice(-CONVERSATION_MAX_ITEMS).map((r) => toRequestSummary(r, botNameById)),
+      items: all
+        .filter((r) => r.conversationKey === rec.conversationKey)
+        .slice(-CONVERSATION_MAX_ITEMS)
+        .map((r) => toRequestSummary(r, botNameById, { includeFullText: true })),
       relayHops: relayHops.length > 1 ? relayHops.map((r) => toRequestSummary(r, botNameById)) : []
     }
   }

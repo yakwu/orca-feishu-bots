@@ -166,13 +166,15 @@ export function orderCallTree<T extends { id?: string; parentId?: string }>(node
     for (const c of (n.id && children.get(n.id)) || []) visit(c, depth + 1)
   }
   for (const r of roots) visit(r, 0)
+  // Nodes caught in a parent cycle never hang off a root; surface them at the top level instead of dropping them.
+  for (const n of nodes) if (!seen.has(n)) visit(n, 0)
   return out
 }
 
 /** Bot home dir from a Claude project path (`~/.claude/projects/-Users-me--orca-bots-<dir>/…`). */
-function botDirFromLogPath(logPath: string): string | null {
+export function botDirFromLogPath(logPath: string): string | null {
   // ponytail: only Claude encodes the cwd in its log path; Codex/Antigravity targets keep the session label.
-  return logPath.match(/-orca-bots-([^/]+)\//)?.[1] ?? null
+  return logPath.match(/-orca-bots-([^/\\]+)[/\\]/)?.[1] ?? null
 }
 
 function computeTurnAttributionWindow(params: {
@@ -805,7 +807,8 @@ export async function parseAntigravitySessionLog(
           byModel: parsed.byModel
         })
       }
-      subagentNodes.push(...adoptChildren(parsed.subagentNodes, `agy:${subConvId}`))
+      // Without its own node the child's descendants stay parentless and are adopted by the caller.
+      subagentNodes.push(...(parsed.byModel.size > 0 ? adoptChildren(parsed.subagentNodes, `agy:${subConvId}`) : parsed.subagentNodes))
     }
   }
 

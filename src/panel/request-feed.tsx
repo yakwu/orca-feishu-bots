@@ -363,7 +363,7 @@ export function RequestFeed(props: { snapshot: BridgeSnapshot }) {
                         </Text>
                       ) : null}
                       <Text size="xs" muted><RelativeTime at={req.createdAt} format="short" /></Text>
-                      <IconButton icon="file-text" label="会话上下文" size="xs" variant="ghost" onPress={() => openConversation(req)} />
+                      <IconButton icon="file-text" label="会话上下文" tooltip="会话上下文" size="xs" variant="ghost" onPress={() => openConversation(req)} />
                     </Row>
                   </Row>
                   {req.promptSummary ? <Text size="xs" truncate>{req.promptSummary}</Text> : null}

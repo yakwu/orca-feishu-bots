@@ -96,6 +96,9 @@ describe('Official model pricing engine', () => {
       ['gemini-3.7-flash-preview', 'gemini-3.7-flash', 0.75, 3.75, 0.075],
       ['gemini-3.5-flash-lite', 'gemini-3.5-flash-lite', 0.3, 2.5, 0.03],
       ['gemini-3.1-pro-preview', 'gemini-3.1-pro', 2, 12, 0.2],
+      ['gemini-3.1-pro-preview-high', 'gemini-3.1-pro', 2, 12, 0.2],
+      ['google/gemini-3.7-flash-preview-low', 'gemini-3.7-flash', 0.75, 3.75, 0.075],
+      ['claude-sonnet-4-5-20250929-high', 'claude-sonnet-4-5', 3, 15, 0.3],
       ['gemini-3-1-flash-lite', 'gemini-3.1-flash-lite', 0.25, 1.5, 0.025],
       ['linkyrouter-ccmax/claude-opus-5-5', 'claude-opus-5-5', 4, 20, 0.4],
       ['claude-opus-5.5', 'claude-opus-5-5', 4, 20, 0.4],
@@ -150,6 +153,30 @@ describe('Official model pricing engine', () => {
     assert.equal(next.pricingVersion, PRICING_TABLE_VERSION)
     assert.equal(repriceUsage(next), null)
     assert.equal(repriceUsage({ ...old, byModel: [old.byModel[1]] }), null)
+  })
+
+  test('re-pricing merges rows that now normalize to the same model', () => {
+    const a = makeTokenCounts({ input: 1_000_000 })
+    const b = makeTokenCounts({ output: 100_000 })
+    const next = repriceUsage({
+      primary: addTokenCounts(a, b),
+      downstream: makeTokenCounts({}),
+      total: addTokenCounts(a, b),
+      byModel: [
+        { model: 'gemini-4-neon-high', tokens: a, costUsd: null, pricingStatus: 'unpriced' },
+        { model: 'gemini-4-neon', tokens: b, costUsd: null, pricingStatus: 'unpriced' }
+      ],
+      costUsd: null,
+      hasUnpricedModels: true,
+      unpricedTokens: a.total + b.total,
+      pricingVersion: '2026-04-official-usd',
+      attributedAt: 1,
+      status: 'final'
+    })!
+    assert.equal(next.byModel.length, 1)
+    assert.equal(next.byModel[0].model, 'gemini-4-neon')
+    assert.equal(next.byModel[0].tokens.total, 1_100_000)
+    assert.equal(next.costUsd, 4.5)
   })
 
   test('formats token counts, USD costs, and aggregates TokenCounts cleanly', () => {

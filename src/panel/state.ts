@@ -489,7 +489,9 @@ export async function loadLocalContext(): Promise<void> {
     const ctx = await plugin.request('conversation.localContext', { requestId: req.requestId })
     if (read(conversationRequestAtom)?.requestId === req.requestId) set(localContextAtom, ctx)
   } catch (err) {
-    set(localContextAtom, { source: 'none', messages: [], reason: errText(err) })
+    if (read(conversationRequestAtom)?.requestId === req.requestId) {
+      set(localContextAtom, { source: 'none', messages: [], reason: errText(err) })
+    }
   } finally {
     set(localContextLoadingAtom, false)
   }

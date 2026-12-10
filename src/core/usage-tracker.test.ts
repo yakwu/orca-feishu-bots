@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, assert, describe, test } from 'orca/testing'
 import {
+  botDirFromLogPath,
+  orderCallTree,
   parseAntigravitySessionLog,
   parseClaudeSessionLog,
   parseCodexSessionLog,
@@ -1057,3 +1059,44 @@ describe('UsageTracker local session context (read-only drill-down)', () => {
     assert.equal(none.source, 'none')
   })
 })
+
+describe('UsageTracker call-chain helpers', () => {
+  test('orderCallTree keeps nodes caught in a parent cycle instead of dropping them', () => {
+    const ordered = orderCallTree([
+      { id: 'primary' },
+      { id: 'a', parentId: 'b' },
+      { id: 'b', parentId: 'a' },
+      { id: 'c', parentId: 'primary' }
+    ])
+    assert.deepEqual(ordered.map((n) => [n.id, n.depth]), [['primary', 0], ['c', 1], ['a', 0], ['b', 1]])
+  })
+
+  test('botDirFromLogPath reads the Bot dir from POSIX and Windows Claude project paths', () => {
+    assert.equal(botDirFromLogPath('/Users/me/.claude/projects/-Users-me--orca-bots-bot-3/x.jsonl'), 'bot-3')
+    assert.equal(botDirFromLogPath('C:\\Users\\me\\.claude\\projects\\C--Users-me--orca-bots-bot-7\\x.jsonl'), 'bot-7')
+    assert.equal(botDirFromLogPath('/Users/me/.codex/sessions/x.jsonl'), null)
+  })
+
+  test('Antigravity subagent without its own tokens leaves nested subagents parentless for the caller to adopt', async () => {
+    const root = await makeTempDir()
+    const ids = ['44444444-4444-4444-8444-444444444444', '55555555-5555-4555-8555-555555555555', '66666666-6666-4666-8666-666666666666']
+    const brainDir = join(root, 'agy-sessions', 'acc1', 'brain')
+    const logOf = (id: string) => join(brainDir, id, '.system_generated', 'logs', 'transcript.jsonl')
+    for (const id of ids) await mkdir(join(brainDir, id, '.system_generated', 'logs'), { recursive: true })
+    const invoking = (child: string, tokens: number) => [
+      JSON.stringify({ step_index: 1, type: 'USER_INPUT', created_at: '2026-12-09T03:00:00Z', content: 'req_agy_nest go' }),
+      JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE', created_at: '2026-12-09T03:00:01Z', model: 'gemini-2.5-pro', input_tokens: tokens, tool_calls: [{ name: 'invoke_subagent' }] }),
+      JSON.stringify({ step_index: 3, type: 'GENERIC', created_at: '2026-12-09T03:00:02Z', content: `{"conversationId": "${child}"}` })
+    ].join('\n')
+    await writeFile(logOf(ids[0]), invoking(ids[1], 100), 'utf8')
+    await writeFile(logOf(ids[1]), invoking(ids[2], 0), 'utf8')
+    await writeFile(
+      logOf(ids[2]),
+      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', created_at: '2026-12-09T03:00:03Z', model: 'gemini-2.5-flash', input_tokens: 50 }),
+      'utf8'
+    )
+    const parsed = await parseAntigravitySessionLog(logOf(ids[0]), { anchorMarker: 'req_agy_nest', agySessionsDir: join(root, 'agy-sessions') })
+    assert.deepEqual(parsed.subagentNodes.map((n) => [n.id, n.parentId ?? null]), [[`agy:${ids[2]}`, null]])
+  })
+})
+

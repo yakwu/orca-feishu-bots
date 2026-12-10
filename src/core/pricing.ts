@@ -478,15 +478,15 @@ export function normalizeModelName(raw: string): string {
   s = s.replace(/:[a-z0-9._-]+$/, '')
   s = s.replace(/@[a-z0-9._-]+$/, '')
 
+  // Strip effort suffixes (`-high`, `-medium`, `-low`, `-minimal`, `-xhigh`) first so `-preview-high` / `-20250514-high` still normalize.
+  s = s.replace(/-(?:minimal|low|medium|high|xhigh)$/, '')
+
   // Strip trailing Bedrock/API version & date stamps (`-v1`, `-20250514`, `-2025-08-07`, `-preview-03-25`, `-exp-03-25`).
   s = s.replace(/-v\d+$/, '')
   s = s.replace(/-(?:preview|exp)-\d{2}-\d{2}$/, '')
   s = s.replace(/-\d{4}-\d{2}-\d{2}$/, '')
   s = s.replace(/-\d{8}$/, '')
   s = s.replace(/-(?:latest|preview)$/, '')
-
-  // Strip effort suffixes (`-high`, `-medium`, `-low`, `-minimal`, `-xhigh`) when appended to a base model.
-  s = s.replace(/-(?:minimal|low|medium|high|xhigh)$/, '')
 
   // Claude: `claude-3-5-sonnet` / `claude-4.5-haiku` -> `claude-sonnet-3-5`; `claude-opus-4.6` -> `claude-opus-4-6`; `-4-0` -> `-4`.
   s = s.replace(/^claude-(\d+)(?:[.-](\d+))?-(opus|sonnet|haiku)/, (_m, major: string, minor: string | undefined, fam: string) =>
@@ -608,18 +608,30 @@ export function repriceUsage(usage: RequestUsageAttribution): RequestUsageAttrib
   let pricedSum = 0
   let pricedCount = 0
   let unpricedTokens = 0
-  const byModel: ModelUsageEntry[] = usage.byModel.map((m) => {
-    const est = estimateModelCost(m.model, m.tokens)
-    const next: ModelUsageEntry = { ...m, model: est.canonicalModel ?? m.model, costUsd: est.costUsd, pricingStatus: est.pricingStatus }
-    if (next.costUsd !== m.costUsd || next.pricingStatus !== m.pricingStatus) changed = true
+  // Rows that now normalize to the same canonical model are merged into one.
+  const merged = new Map<string, { tokens: TokenCounts; prev: ModelUsageEntry[] }>()
+  for (const m of usage.byModel) {
+    const key = estimateModelCost(m.model, m.tokens).canonicalModel ?? m.model
+    const cur = merged.get(key)
+    if (cur) {
+      cur.tokens = addTokenCounts(cur.tokens, m.tokens)
+      cur.prev.push(m)
+    } else {
+      merged.set(key, { tokens: m.tokens, prev: [m] })
+    }
+  }
+  if (merged.size !== usage.byModel.length) changed = true
+  const byModel: ModelUsageEntry[] = Array.from(merged, ([model, { tokens, prev }]) => {
+    const est = estimateModelCost(model, tokens)
+    if (prev.length === 1 && (prev[0].costUsd !== est.costUsd || prev[0].pricingStatus !== est.pricingStatus)) changed = true
     if (est.costUsd !== null) {
       pricedSum += est.costUsd
       pricedCount++
     } else {
-      unpricedTokens += m.tokens.total
+      unpricedTokens += tokens.total
     }
-    return next
-  })
+    return { model, tokens, costUsd: est.costUsd, pricingStatus: est.pricingStatus }
+  }).sort((a, b) => b.tokens.total - a.tokens.total || a.model.localeCompare(b.model))
   if (!changed) return null
   // ponytail: a node keeps only its dominant model, so an all-unpriced node is re-priced as that model.
   const nodes = usage.nodes?.map((n) => {

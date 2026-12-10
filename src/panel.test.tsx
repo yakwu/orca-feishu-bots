@@ -1349,7 +1349,9 @@ describe('Feishu Bots declarative panel (MECE 2-Tab + iOS Push/Pop IA)', () => {
       requestId: 'req_ctx_1',
       messageId: 'om_1',
       promptSummary: '修复登录超时',
+      promptFull: '修复登录超时：把默认的 5 秒连接超时提升到 30 秒并补充重试日志',
       answerPreview: '已修复',
+      answerFull: '已把超时从 5s 调到 30s，并在超时路径补了结构化日志。',
       relayToBotName: 'Reviewer',
       relayToRequestId: 'req_ctx_2',
       usage: usage(0.5),
@@ -1417,22 +1419,24 @@ describe('Feishu Bots declarative panel (MECE 2-Tab + iOS Push/Pop IA)', () => {
     // Root card sums the relay chain loaded in the feed.
     assert.ok(panel.find({ text: /已转交 → Reviewer · 2 跳合计 2.4K · \$0.75/ }))
 
-    // Call chain renders as a tree.
-    await panel.toggle(panel.findAll({ label: /用量拆解/ })[1])
+    // Call chain with downstream nodes is expanded by default (no manual toggle needed).
     assert.ok(panel.find({ text: /^├─\s+派发 Worker · 审查专家 · 调研代码库/ }))
     assert.ok(panel.find({ text: /^│\s+└─\s+子 Agent · Explore/ }))
     assert.ok(panel.find({ text: /^└─\s+询问 · OpsBot/ }))
 
-    // Drill into the conversation of the current request.
-    await panel.press(panel.findAll({ role: 'button', label: '会话上下文' })[2])
+    // Drill into the conversation of the current request via the clear 会话 button.
+    await panel.press(panel.findAll({ role: 'button', text: '会话' })[2])
     assert.ok(panel.find({ text: '飞书往来' }))
     assert.ok(panel.find({ text: '先看下登录页' }))
+    assert.ok(panel.find({ text: /把默认的 5 秒连接超时提升到 30 秒/ }))
+    assert.ok(panel.find({ text: /并在超时路径补了结构化日志/ }))
     assert.ok(panel.find({ text: /群聊接力链 · 2 跳合计/ }))
     assert.ok(panel.find({ text: /2\. ReviewBot/ }))
 
-    await panel.press({ role: 'button', text: '本地会话' })
+    // Local session context auto-loads on entry without a second click.
     assert.ok(panel.find({ text: '本地会话 · Orca 会话库' }))
     assert.ok(panel.find({ text: '已把超时从 5s 调到 30s' }))
+    assert.ok(panel.find({ role: 'button', text: '刷新会话' }))
 
     await panel.press({ role: 'button', text: '打开 Bot 工作区' })
     assert.deepEqual(opened, ['CoderBot'])

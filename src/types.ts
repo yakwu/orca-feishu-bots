@@ -457,7 +457,9 @@ export interface RequestSummary
   kind: 'request' | 'notify'
   repliedToOwnerDm?: boolean
   promptSummary: string
+  promptFull?: string
   answerPreview?: string
+  answerFull?: string
   completedAt?: number
   rootRequestId?: string
   relayDepth?: number

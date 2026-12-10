@@ -1785,4 +1785,51 @@ describe('v0.2.3 regressions: strict JSON storage writes, saveRequest rollback, 
     assert.equal((await manager.refreshUsage()).updated, 0)
     await manager.dispose()
   })
+
+  test('retains full promptText and finalAnswer for posted requests and exposes them in getConversation', async () => {
+    const store = new BridgeStore(new MemoryStorage())
+    const longPrompt = '主人的完整问题：' + '详细背景说明。'.repeat(40)
+    const longAnswer = '机器人的完整答复：' + '分步排查结论与建议。'.repeat(50)
+    await store.saveRequest({
+      requestId: 'req_full_1',
+      botId: 'bot_f',
+      appId: 'cli_f',
+      conversationKey: 'conv_full_1',
+      chatId: 'oc_f',
+      chatType: 'p2p',
+      messageId: 'om_f',
+      senderOpenId: 'ou_f',
+      senderName: 'Owner',
+      rawText: longPrompt,
+      promptText: longPrompt,
+      finalAnswer: longAnswer,
+      targetBot: 'Dev',
+      status: 'posted',
+      outcome: 'completed',
+      progressHistory: [],
+      createdAt: Date.now() - 5_000,
+      updatedAt: Date.now(),
+      deadlineAt: Date.now() + 600_000
+    })
+
+    const saved = store.getRequest('req_full_1')!
+    assert.equal(saved.promptText, longPrompt)
+    assert.equal(saved.finalAnswer, longAnswer)
+
+    const manager = new BotManager({
+      store,
+      secrets: new MemorySecrets(),
+      dispatcher: { dispatch: async () => ({ accepted: true, statusCode: 200 }) },
+      getSettings: () => ({ ...DEFAULT_GLOBAL_SETTINGS }),
+      clientFactory: (bot) => new MockFeishuClient(`ou_bot_${bot.appId}`)
+    })
+    const queryRes = await manager.queryRequests({})
+    assert.ok(queryRes.items[0].promptSummary.length <= 80)
+    assert.equal(queryRes.items[0].promptFull, undefined)
+
+    const conv = await manager.getConversation('req_full_1')
+    assert.equal(conv.items[0].promptFull, longPrompt)
+    assert.equal(conv.items[0].answerFull, longAnswer)
+    await manager.dispose()
+  })
 })

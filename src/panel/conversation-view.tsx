@@ -28,11 +28,11 @@ function turnCard(req: RequestSummary, current: boolean) {
           </Row>
           <Text size="xs" muted><RelativeTime at={req.createdAt} format="short" /></Text>
         </Row>
-        {req.promptSummary ? <Text size="xs">{req.promptSummary}</Text> : null}
+        {req.promptFull ?? req.promptSummary ? <Text size="xs">{req.promptFull ?? req.promptSummary}</Text> : null}
         {req.errorMessage ? (
           <Text size="xs" tone="danger">{req.errorMessage}</Text>
-        ) : req.answerPreview ? (
-          <Text size="xs" muted>{`${req.targetBot}：${req.answerPreview}`}</Text>
+        ) : (req.answerFull ?? req.answerPreview) ? (
+          <Text size="xs" muted>{`${req.targetBot}：${req.answerFull ?? req.answerPreview}`}</Text>
         ) : null}
       </Stack>
     </Box>
@@ -63,7 +63,7 @@ export function ConversationView(props: { snapshot: BridgeSnapshot }) {
           ) : null}
           {usageEnabled ? (
             <Button size="xs" variant="outline" icon="file-text" disabled={ctxLoading} onPress={loadLocalContext}>
-              {ctxLoading ? '读取中…' : '本地会话'}
+              {ctxLoading ? '读取中…' : ctx ? '刷新会话' : '本地会话'}
             </Button>
           ) : null}
         </Row>
@@ -93,7 +93,9 @@ export function ConversationView(props: { snapshot: BridgeSnapshot }) {
         </Stack>
       ) : null}
 
-      {ctx ? (
+      {ctxLoading && !ctx ? (
+        <Spinner label="正在读取本地会话" />
+      ) : ctx ? (
         <Stack gap="xs">
           <Text size="xs" weight="medium">
             {ctx.source === 'none' ? '本地会话' : `本地会话 · ${SOURCE_LABELS[ctx.source]}`}

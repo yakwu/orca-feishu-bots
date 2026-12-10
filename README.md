@@ -34,7 +34,7 @@
 
 | 本地数据源 | 访问模式 | 用途说明 |
 | --- | --- | --- |
-| `<orcaAppData>/agent-session-domain.db` | 严格只读 SQLite | 查询请求对应的本地 Agent 会话元数据与原生会话 ID |
+| `<orcaAppData>/agent-session-domain.db` | 严格只读 SQLite | 查询请求对应的本地 Agent 会话元数据与原生会话 ID；在会话详情里点「本地会话」时按需读取该轮对话（`journal_items`） |
 | `<orcaAppData>/orchestration.db` | 严格只读 SQLite | 追踪同一请求触发的下游 Orca Worker / 跨 Bot 编排链路 |
 | `~/.claude/projects` | 严格只读文件 | 读取 Claude Code 本地 JSONL 会话日志中的 Token 用量字段 |
 | `<orcaAppData>/agy-sessions` | 严格只读文件 | 读取 Antigravity 本地会话日志中的 Token 用量字段 |
@@ -58,7 +58,7 @@
 orca plugin install https://github.com/yakwu/orca-feishu-bots --json
 # 如需固定版本：orca plugin install yakwu/orca-feishu-bots@v0.1.0 --json
 
-# 2) 核对权限列表（storage:own / secrets:own / settings:own / notifications:show）后，
+# 2) 核对权限列表（storage:own / secrets:own / settings:own / notifications:show / workspace:read / workspace:write）后，
 #    执行 Orca 输出的 --approve 命令完成授权安装：
 # orca plugin install https://github.com/yakwu/orca-feishu-bots --approve <fingerprint> --json
 ```
@@ -90,7 +90,7 @@ curl -fsSL https://raw.githubusercontent.com/yakwu/orca-feishu-bots/main/scripts
 # curl -fsSL https://raw.githubusercontent.com/yakwu/orca-feishu-bots/v0.1.0/scripts/install.sh | bash -s -- --ref v0.1.0
 ```
 
-脚本会先展示插件请求的 4 项最小权限与审批指纹，等待确认后再执行 `--approve` 授权安装。
+脚本会先展示插件请求的 6 项权限与审批指纹，等待确认后再执行 `--approve` 授权安装。`workspace:read` / `workspace:write` 仅用于会话详情里的「打开 Bot 工作区」（`workspace.list` 找到 `~/.orca/bots/<dir>` 对应的工作区后 `workspace.open`）。
 
 ### 升级与卸载
 

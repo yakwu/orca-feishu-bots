@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, assert, describe, test } from 'orca/testing'
 import {
+  botDirFromLogPath,
+  orderCallTree,
   parseAntigravitySessionLog,
   parseClaudeSessionLog,
   parseCodexSessionLog,
@@ -186,6 +188,7 @@ describe('UsageTracker native log parsers', () => {
       ].join('\n'),
       'utf8'
     )
+    await writeFile(join(subDir, 'agent-sub1.meta.json'), JSON.stringify({ agentType: 'Explore', description: '盘点现有功能' }), 'utf8')
     // Out-of-window subagent from earlier turn (must be excluded)
     await writeFile(
       join(subDir, 'agent-old.jsonl'),
@@ -204,7 +207,8 @@ describe('UsageTracker native log parsers', () => {
     assert.equal(sonnet.cacheWrite1h, 200)
 
     assert.equal(parsed.subagentNodes.length, 1)
-    assert.equal(parsed.subagentNodes[0].name, 'agent-sub1')
+    assert.equal(parsed.subagentNodes[0].name, 'Explore')
+    assert.equal(parsed.subagentNodes[0].title, '盘点现有功能')
     assert.equal(parsed.subagentNodes[0].byModel.get('claude-haiku-4-5')?.output, 100)
   })
 
@@ -423,12 +427,14 @@ describe('UsageTracker full-chain orchestration recursion & graceful degradation
     ])
 
     const odb = createOrchestrationDb(join(appData, 'orchestration.db'))
+    odb.exec('ALTER TABLE messages ADD COLUMN subject TEXT; ALTER TABLE tasks ADD COLUMN task_title TEXT; ALTER TABLE tasks ADD COLUMN display_name TEXT')
     // Primary -> Handoff Bot
-    odb.prepare('INSERT INTO messages (id, type, from_handle, to_handle, created_at) VALUES (?, ?, ?, ?, ?)').run(
+    odb.prepare('INSERT INTO messages (id, type, from_handle, to_handle, subject, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
       'msg_handoff_1',
       'handoff',
       'orca_session_id:sid-primary',
       'orca_session_id:sid-handoff',
+      '拆分子任务',
       '2026-12-09 05:00:12'
     )
     // Cycle back: Handoff Bot -> Primary (must NOT loop or double-count!)
@@ -440,11 +446,12 @@ describe('UsageTracker full-chain orchestration recursion & graceful degradation
       '2026-12-09 05:00:15'
     )
     // Handoff Bot -> Local Worker via tasks + message_dispatch_provenance + worker_terminal_resources
-    odb.prepare('INSERT INTO tasks (id, created_by_terminal_handle, status, created_at) VALUES (?, ?, ?, ?)').run(
+    odb.prepare('INSERT INTO tasks (id, created_by_terminal_handle, status, created_at, task_title) VALUES (?, ?, ?, ?, ?)').run(
       'task_w1',
       'orca_session_id:sid-handoff',
       'completed',
-      '2026-12-09 05:00:19'
+      '2026-12-09 05:00:19',
+      '调研代码库'
     )
     odb.prepare('INSERT INTO message_dispatch_provenance (message_id, dispatch_id, task_id) VALUES (?, ?, ?)').run(
       'msg_prov_1',
@@ -497,6 +504,16 @@ describe('UsageTracker full-chain orchestration recursion & graceful degradation
     assert.equal(res.unattributedCount, 1)
     assert.ok(res.costUsd !== null && res.costUsd > 0)
     assert.equal(res.status, 'partial') // unattributed remote node present
+
+    // Call chain keeps parent links in depth-first order: primary -> remote worker, handoff -> worker.
+    const chain = (res.nodes ?? []).map((n) => [n.role, n.depth, n.parentId ?? null, n.title ?? null])
+    assert.deepEqual(chain, [
+      ['primary', 0, null, null],
+      ['worker', 1, 'primary', null],
+      ['handoff', 1, 'primary', '拆分子任务'],
+      ['worker', 2, 'handoff:msg_handoff_1', '调研代码库']
+    ])
+    assert.equal(res.nodes?.[2].edgeLabel, '转交')
   })
 
   test('silently degrades when Orca databases and log directories are missing', async () => {
@@ -989,3 +1006,97 @@ describe('UsageTracker regression guards (cross-turn isolation, bounded fallback
     assert.equal(res.total.total, 1050)
   })
 })
+
+describe('UsageTracker local session context (read-only drill-down)', () => {
+  test('reads the anchored turn from journal_items, else falls back to the native Claude log', async () => {
+    const root = await makeTempDir()
+    const appData = join(root, 'appdata')
+    const claudeDir = join(root, 'claude')
+    await mkdir(appData, { recursive: true })
+    const proj = join(claudeDir, 'projects', '-Users-demo--orca-bots-bot-1')
+    await mkdir(proj, { recursive: true })
+    await writeFile(
+      join(proj, 'native-ctx.jsonl'),
+      [
+        JSON.stringify({ type: 'user', timestamp: '2026-12-09T05:00:00Z', message: { role: 'user', content: 'request_id: req_ctx_native 看下日志' } }),
+        JSON.stringify({ type: 'assistant', timestamp: '2026-12-09T05:00:05Z', message: { id: 'a1', content: [{ type: 'text', text: '日志正常' }] } }),
+        JSON.stringify({ type: 'user', timestamp: '2026-12-09T05:10:00Z', message: { role: 'user', content: '下一轮' } })
+      ].join('\n'),
+      'utf8'
+    )
+    const dbPath = join(appData, 'agent-session-domain.db')
+    createSessionDb(dbPath, [
+      { sessionId: 'sid-journal', nativeId: 'unused', record: { provider: 'claude', location: { executionHostId: 'local' } } },
+      { sessionId: 'sid-native', nativeId: 'native-ctx', record: { provider: 'claude', accountHome: { path: claudeDir }, location: { executionHostId: 'local' } } }
+    ])
+    const db = new DatabaseSync(dbPath)
+    db.exec(`CREATE TABLE journal_items (
+      session_id TEXT, kind TEXT, message_role TEXT, hidden INTEGER DEFAULT 0, root INTEGER DEFAULT 1, sequence INTEGER, payload_json TEXT
+    )`)
+    const add = db.prepare('INSERT INTO journal_items (session_id, kind, message_role, sequence, payload_json) VALUES (?, ?, ?, ?, ?)')
+    const body = (role: string, text: string, at: number) => JSON.stringify({ observedAt: at, body: { kind: 'message', role, blocks: [{ type: 'text', text }] } })
+    add.run('sid-journal', 'message', 'user', 1, body('user', '更早的问题', 1))
+    add.run('sid-journal', 'message', 'assistant', 2, body('assistant', '更早的回答', 2))
+    add.run('sid-journal', 'message', 'user', 3, body('user', 'request_id: req_ctx_j 修复登录', 3))
+    add.run('sid-journal', 'tool-call', null, 4, body('tool', 'ls', 4))
+    add.run('sid-journal', 'message', 'reasoning', 5, body('reasoning', '思考中', 5))
+    add.run('sid-journal', 'message', 'assistant', 6, body('assistant', '已修复登录', 6))
+    add.run('sid-journal', 'message', 'user', 7, body('user', '与本请求无关的下一轮', 7))
+    db.close()
+
+    const tracker = new UsageTracker({ orcaAppDataDir: appData, claudeConfigDir: claudeDir, orcaBotsDir: join(root, 'bots') })
+
+    const journal = await tracker.readSessionContext('sid-journal', 'req_ctx_j')
+    assert.equal(journal.source, 'journal')
+    assert.deepEqual(journal.messages.map((m) => m.text), ['更早的问题', '更早的回答', 'request_id: req_ctx_j 修复登录', '已修复登录'])
+    assert.equal(journal.messages[3].at, 6)
+
+    const native = await tracker.readSessionContext('sid-native', 'req_ctx_native')
+    assert.equal(native.source, 'native')
+    assert.deepEqual(native.messages.map((m) => [m.role, m.text]), [['user', 'request_id: req_ctx_native 看下日志'], ['assistant', '日志正常']])
+
+    const none = await tracker.readSessionContext('sid-unknown', 'req_x')
+    assert.equal(none.source, 'none')
+  })
+})
+
+describe('UsageTracker call-chain helpers', () => {
+  test('orderCallTree keeps nodes caught in a parent cycle instead of dropping them', () => {
+    const ordered = orderCallTree([
+      { id: 'primary' },
+      { id: 'a', parentId: 'b' },
+      { id: 'b', parentId: 'a' },
+      { id: 'c', parentId: 'primary' }
+    ])
+    assert.deepEqual(ordered.map((n) => [n.id, n.depth]), [['primary', 0], ['c', 1], ['a', 0], ['b', 1]])
+  })
+
+  test('botDirFromLogPath reads the Bot dir from POSIX and Windows Claude project paths', () => {
+    assert.equal(botDirFromLogPath('/Users/me/.claude/projects/-Users-me--orca-bots-bot-3/x.jsonl'), 'bot-3')
+    assert.equal(botDirFromLogPath('C:\\Users\\me\\.claude\\projects\\C--Users-me--orca-bots-bot-7\\x.jsonl'), 'bot-7')
+    assert.equal(botDirFromLogPath('/Users/me/.codex/sessions/x.jsonl'), null)
+  })
+
+  test('Antigravity subagent without its own tokens leaves nested subagents parentless for the caller to adopt', async () => {
+    const root = await makeTempDir()
+    const ids = ['44444444-4444-4444-8444-444444444444', '55555555-5555-4555-8555-555555555555', '66666666-6666-4666-8666-666666666666']
+    const brainDir = join(root, 'agy-sessions', 'acc1', 'brain')
+    const logOf = (id: string) => join(brainDir, id, '.system_generated', 'logs', 'transcript.jsonl')
+    for (const id of ids) await mkdir(join(brainDir, id, '.system_generated', 'logs'), { recursive: true })
+    const invoking = (child: string, tokens: number) => [
+      JSON.stringify({ step_index: 1, type: 'USER_INPUT', created_at: '2026-12-09T03:00:00Z', content: 'req_agy_nest go' }),
+      JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE', created_at: '2026-12-09T03:00:01Z', model: 'gemini-2.5-pro', input_tokens: tokens, tool_calls: [{ name: 'invoke_subagent' }] }),
+      JSON.stringify({ step_index: 3, type: 'GENERIC', created_at: '2026-12-09T03:00:02Z', content: `{"conversationId": "${child}"}` })
+    ].join('\n')
+    await writeFile(logOf(ids[0]), invoking(ids[1], 100), 'utf8')
+    await writeFile(logOf(ids[1]), invoking(ids[2], 0), 'utf8')
+    await writeFile(
+      logOf(ids[2]),
+      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', created_at: '2026-12-09T03:00:03Z', model: 'gemini-2.5-flash', input_tokens: 50 }),
+      'utf8'
+    )
+    const parsed = await parseAntigravitySessionLog(logOf(ids[0]), { anchorMarker: 'req_agy_nest', agySessionsDir: join(root, 'agy-sessions') })
+    assert.deepEqual(parsed.subagentNodes.map((n) => [n.id, n.parentId ?? null]), [[`agy:${ids[2]}`, null]])
+  })
+})
+

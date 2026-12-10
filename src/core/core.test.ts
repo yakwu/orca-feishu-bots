@@ -15,6 +15,7 @@ import type {
 import { DEFAULT_GLOBAL_SETTINGS, type BotConnectionSnapshot } from '../types'
 import { BotManager, type SecretStore } from './bot-manager'
 import { PAIRING_MAX_ATTEMPTS, PAIRING_TTL_MS } from './guard'
+import { makeTokenCounts, PRICING_TABLE_VERSION } from './pricing'
 import {
   AUTOMATION_PROMPT,
   AUTOMATION_TRIGGER,
@@ -1726,5 +1727,62 @@ describe('v0.2.3 regressions: strict JSON storage writes, saveRequest rollback, 
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
+  })
+
+  test('usage refresh re-prices stored records left unpriced by an older table and updates the daily rollup', async () => {
+    const store = new BridgeStore(new MemoryStorage())
+    const tokens = makeTokenCounts({ input: 1_000_000, output: 100_000 })
+    await store.saveRequest({
+      requestId: 'req_reprice_1',
+      botId: 'bot_r',
+      appId: 'cli_r',
+      conversationKey: 'conv_r',
+      chatId: 'oc_r',
+      chatType: 'p2p',
+      messageId: 'om_r',
+      senderOpenId: 'ou_r',
+      senderName: 'Owner',
+      rawText: '',
+      promptText: 'hi',
+      targetBot: 'Dev',
+      status: 'posted',
+      outcome: 'completed',
+      progressHistory: [],
+      createdAt: Date.now() - 60_000,
+      updatedAt: Date.now(),
+      deadlineAt: Date.now() + 600_000,
+      usage: {
+        primary: tokens,
+        downstream: makeTokenCounts({}),
+        total: tokens,
+        byModel: [{ model: 'gemini-4-neon', tokens, costUsd: null, pricingStatus: 'unpriced' }],
+        costUsd: null,
+        hasUnpricedModels: true,
+        unpricedTokens: tokens.total,
+        pricingVersion: '2026-04-official-usd',
+        attributedAt: Date.now(),
+        status: 'final'
+      }
+    })
+    assert.equal(store.listUsageRollup()[0].unpricedTokens, tokens.total)
+
+    const manager = new BotManager({
+      store,
+      secrets: new MemorySecrets(),
+      dispatcher: { dispatch: async () => ({ accepted: true, statusCode: 200 }) },
+      getSettings: () => ({ ...DEFAULT_GLOBAL_SETTINGS }),
+      clientFactory: (bot) => new MockFeishuClient(`ou_bot_${bot.appId}`)
+    })
+    const res = await manager.refreshUsage()
+    assert.equal(res.updated, 1)
+    const usage = store.getRequest('req_reprice_1')!.usage!
+    assert.equal(usage.costUsd, 4.5) // 1M in x $3 + 100K out x $15
+    assert.equal(usage.pricingVersion, PRICING_TABLE_VERSION)
+    assert.equal(usage.hasUnpricedModels, undefined)
+    const [bucket] = store.listUsageRollup()
+    assert.equal(bucket.costUsd, 4.5)
+    assert.equal(bucket.unpricedTokens, 0)
+    assert.equal((await manager.refreshUsage()).updated, 0)
+    await manager.dispose()
   })
 })

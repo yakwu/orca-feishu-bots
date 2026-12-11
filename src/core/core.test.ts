@@ -25,6 +25,7 @@ import {
   resolvePluginDir,
   syncStableMcpBridge
 } from './setup-guide'
+import { isLightweightTextMessage } from './request-engine'
 import { BoundedCollection, BridgeStore, STORAGE_KEYS, STORAGE_VALUE_BYTES, type KeyValueStorage } from './store'
 import { buildCacheFriendlyPayload, OrcaWebhookDispatcher, type BotDispatchPayload } from './webhook'
 
@@ -1482,13 +1483,21 @@ describe('Phase 3: lazy context loading, zero-token slash commands, and tiered f
     await manager.handleIncomingMessage(bot.id, makeMsg({ chatId: 'oc_dm_tier', text: '/ReviewBot 看下 PR' }))
     assert.equal(calls[3].url, 'https://hooks.local/review-secret')
 
-    // Short self-contained text in an idle (fresh) conversation -> fast route; follow-ups / heavy text stay on main.
+    // Allowlisted small talk in an idle (fresh) DM -> fast route; follow-ups stay on main.
     await manager.handleIncomingMessage(bot.id, makeMsg({ chatId: 'oc_dm_tier_fresh', text: '早上好呀' }))
     assert.equal(calls[4].url, 'https://fast.hooks.local/flash-secret')
     await manager.handleIncomingMessage(bot.id, makeMsg({ chatId: 'oc_dm_tier_fresh', text: '可以，就这么办' }))
     assert.equal(calls[5].url, 'https://hooks.local/flagship-secret')
-    await manager.handleIncomingMessage(bot.id, makeMsg({ chatId: 'oc_dm_tier_fresh2', text: '看下 https://x.y/z' }))
-    assert.equal(calls[6].url, 'https://hooks.local/flagship-secret')
+    // Allowlist-first: short real tasks in fresh (idle) DMs never take the fast route.
+    const shortTasks = ['看下 https://x.y/z', '帮我合并 PR #101', '跑下测试', '跑一下测试', '看下日历', '你好，帮我部署一下']
+    for (const [i, text] of shortTasks.entries()) {
+      await manager.handleIncomingMessage(bot.id, makeMsg({ chatId: `oc_dm_tier_task_${i}`, text }))
+      assert.equal(calls[6 + i].url, 'https://hooks.local/flagship-secret', text)
+    }
+    // Group messages (incl. @someone-else or relay context) never take the fast route, even for pure greetings.
+    const groupBase = { chatType: 'group' as const, messageType: 'text', mentions: [] }
+    assert.equal(isLightweightTextMessage(groupBase, '你好'), false)
+    assert.equal(isLightweightTextMessage({ ...groupBase, chatType: 'p2p', mentions: [{ key: '@_user_2', openId: 'ou_x', name: 'X' }] }, '谢谢'), false)
     calls.splice(4)
 
     // Clearing fastWebhookUrl restores 100% main routing.
@@ -1683,6 +1692,40 @@ describe('v0.2.3 regressions: strict JSON storage writes, saveRequest rollback, 
     const reloaded = new BridgeStore(storage)
     await reloaded.load()
     assert.equal(reloaded.getRequest('req_upd_rb')?.outcome, 'completed')
+  })
+
+  test('BridgeStore.updateRequest(posted) re-marks history shards and usage rollup dirty after a partial flushLocked failure', async () => {
+    const storage = new MemoryStorage()
+    const store = new BridgeStore(storage)
+    await store.saveRequest({
+      requestId: 'req_posted_rb', botId: 'bot_1', appId: 'cli_1', tenantAppScope: 's', messageId: 'om_posted_rb',
+      chatId: 'oc_1', chatType: 'p2p', conversationKey: 'conv_1', senderOpenId: 'ou_1', senderName: 'Owner', rawText: 'hi',
+      promptText: 'hi', targetBot: 'Bot', status: 'dispatched', progressHistory: [], createdAt: 1, updatedAt: 1, deadlineAt: 999
+    })
+    await store.flush()
+    // Active + history shard + rollup writes succeed in parallel; only the usage ledger write fails.
+    let failLedger = true
+    storage.onSet = (key) => {
+      if (failLedger && key.startsWith(STORAGE_KEYS.usageLedger)) throw new Error('simulated ledger write failure')
+    }
+    await assert.rejects(
+      () => store.updateRequest('req_posted_rb', (r) => ({
+        ...r, status: 'posted', outcome: 'completed', finalAnswer: 'done', postedAt: 2, completedAt: 2, updatedAt: 2
+      })),
+      /simulated ledger write failure/
+    )
+    assert.equal(store.getRequest('req_posted_rb')?.status, 'dispatched')
+    const rollupInMemory = store.listUsageRollup()
+    assert.equal(rollupInMemory.reduce((n, b) => n + b.completed, 0), 0)
+
+    // Storage recovers: the next flush must overwrite the already-written posted shard / rollup with rolled-back memory.
+    failLedger = false
+    await store.flush()
+    const reloaded = new BridgeStore(storage)
+    await reloaded.load()
+    assert.equal(reloaded.getRequest('req_posted_rb')?.status, 'dispatched')
+    assert.equal(reloaded.getRequest('req_posted_rb')?.outcome, undefined)
+    assert.deepEqual(reloaded.listUsageRollup(), rollupInMemory)
   })
 
   test('syncStableMcpBridge atomically mirrors scripts/mcp-bridge.ts and updates on change without polluting ~/.orca-feishu-bots', async () => {

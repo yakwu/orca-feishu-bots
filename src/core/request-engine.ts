@@ -41,19 +41,21 @@ import type { BotDispatcher } from './webhook'
 
 const TIMEOUT_RETRY_MS = 30_000, PREPARING_TIMEOUT_RETRY_MS = 5_000, LAZY_BOT_INFO_WAIT_MS = 1_500
 export const MAX_LAZY_CONTEXTS = 200
-export const FAST_ROUTE_MAX_TEXT_RUNES = 40
 /** Light text only takes the fast route when the conversation has been idle this long (keeps follow-ups like "可以" on the main session). */
 export const FAST_ROUTE_IDLE_MS = 30 * 60_000
 
-// ponytail: keyword heuristic for "light" chit-chat; misses are safe (they stay on the main route).
-// Upgrade to a classifier only if the fast route measurably under-triggers.
-const HEAVY_TEXT_RE = /[`\n]|https?:\/\/|www\.|继续|接着|然后|刚才|上面|之前|上一|这个|那个|代码|bug|报错|修复|实现|部署|重构|文档|文件|分析|总结|翻译|continue|again/i
+// Allowlist-first: the WHOLE message must be a greeting / thanks / ack / presence check (plus trailing particles &
+// punctuation). Anything else — including short real tasks like "跑下测试" — stays on the main route.
+const LIGHT_TEXT_RE =
+  /^(?:(?:你好|您好|哈喽|嗨|hi|hello|hey|早上好|早安|早|上午好|中午好|下午好|晚上好|晚安|午安|谢谢|多谢|感谢|谢啦|辛苦了?|好的|好|收到|了解|明白|知道了|ok|okay|嗯+|在吗|在不在|在线吗|thanks|thank you|thx|good (?:morning|night))[\s,，.。!！?？~～呀啊哈呢嘛啦哦喔👍🙏]*)+$/iu
 
-/** Short, self-contained plain text (greeting / ack / quick Q&A) that a fast model can answer without session context. */
-export function isLightweightTextMessage(msg: Pick<FeishuIncomingMessage, 'messageType' | 'parentId'>, promptText: string): boolean {
-  const text = promptText.trim()
-  return msg.messageType === 'text' && !msg.parentId && Boolean(text) &&
-    Array.from(text).length <= FAST_ROUTE_MAX_TEXT_RUNES && !/^[/／!！]/.test(text) && !HEAVY_TEXT_RE.test(text)
+/** Only an owner DM (never group: no @others / relay context) whose entire text is allowlisted small talk. */
+export function isLightweightTextMessage(
+  msg: Pick<FeishuIncomingMessage, 'chatType' | 'messageType' | 'parentId' | 'mentions'>,
+  promptText: string
+): boolean {
+  return msg.chatType === 'p2p' && msg.messageType === 'text' && !msg.parentId && !msg.mentions?.length &&
+    LIGHT_TEXT_RE.test(promptText.trim())
 }
 
 function formatUptime(ms: number): string {

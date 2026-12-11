@@ -24,7 +24,7 @@ import {
 import { BridgeStore, STORAGE_KEYS, type KeyValueStorage } from '../src/core/store'
 import { buildCacheFriendlyPayload, OrcaWebhookDispatcher, type BotDispatchPayload, type BotDispatchResult } from '../src/core/webhook'
 import { buildRelayHandoffPrompt, PREV_ANSWER_INLINE_MAX_RUNES } from '../src/core/group-relay'
-import { FAST_ROUTE_MAX_TEXT_RUNES, isLightweightTextMessage } from '../src/core/request-engine'
+import { isLightweightTextMessage } from '../src/core/request-engine'
 import {
   buildNoticeCard,
   buildNotifyCard,
@@ -1878,19 +1878,30 @@ describe('PBT Suite (P1–P11): 15 Historical Bugs + 10 Audit Counterexamples', 
       { numRuns: PURE_RUNS }
     )
 
+    // Fast-route gate is allowlist-first: a greeting glued to ANY task text, or any non-DM / quoted / @-mention /
+    // non-text message, never leaves the main route.
+    const dm = { chatType: 'p2p' as const, messageType: 'text', mentions: [] }
     fc.assert(
-      fc.property(fc.string({ maxLength: 80 }), fc.constantFrom('', '```', 'https://a.b', '\n', '/'), (text, poison) => {
-        const t = poison === '/' ? `/${text}` : `x${poison}x${text}`
-        if (isLightweightTextMessage({ messageType: 'text' }, t)) {
-          assert.ok(runeLength(t.trim()) <= FAST_ROUTE_MAX_TEXT_RUNES)
-          assert.equal(poison, '')
+      fc.property(
+        fc.constantFrom('', '你好，', '谢谢！', '好的 ', 'ok '),
+        fc.constantFrom('帮我合并 PR #101', '跑下测试', '跑一下测试', '看下日历', '部署一下', 'merge it', '```ts', 'https://a.b', '/status'),
+        fc.string({ maxLength: 20 }),
+        (greet, task, tail) => {
+          assert.equal(isLightweightTextMessage(dm, `${greet}${task}${tail}`), false)
         }
-        assert.equal(isLightweightTextMessage({ messageType: 'text', parentId: 'om_parent' }, t), false)
-        assert.equal(isLightweightTextMessage({ messageType: 'post' }, t), false)
+      ),
+      { numRuns: PURE_RUNS }
+    )
+    fc.assert(
+      fc.property(fc.constantFrom('你好', '谢谢！', '收到', '在吗？', 'ok'), (light) => {
+        assert.equal(isLightweightTextMessage(dm, light), true)
+        assert.equal(isLightweightTextMessage({ ...dm, chatType: 'group' }, light), false)
+        assert.equal(isLightweightTextMessage({ ...dm, mentions: [{ key: '@_user_2', openId: 'ou_other', name: 'Other' }] }, light), false)
+        assert.equal(isLightweightTextMessage({ ...dm, parentId: 'om_parent' }, light), false)
+        assert.equal(isLightweightTextMessage({ ...dm, messageType: 'post' }, light), false)
       }),
       { numRuns: PURE_RUNS }
     )
-    assert.equal(isLightweightTextMessage({ messageType: 'text' }, '谢谢！'), true)
   })
 
   test('queryRequestsPage ignores stale out-of-order responses when keyword filter changes rapidly', async () => {

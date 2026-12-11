@@ -924,13 +924,23 @@ export class BridgeStore {
   }
 
   /** Restores pre-write memory after a failed flush; re-marks whatever already hit disk as dirty so memory wins next flush. */
-  private rollbackFailedFlush(snap: ReturnType<BridgeStore['snapshotRequestState']>, hadDirtyActive: boolean): void {
-    const activeFlushed = hadDirtyActive && !this.dirtyActive
+  private captureDirtyMarks() {
+    return { active: this.dirtyActive, history: new Set(this.dirtyHistoryShards), rollup: this.dirtyUsageRollup }
+  }
+
+  /**
+   * Restores pre-write memory after a failed flush. `flushLocked` writes in parallel, so some parts may already hold the
+   * rolled-back data on disk: re-mark everything that was pending as dirty so memory wins on the next flush.
+   */
+  private rollbackFailedFlush(snap: ReturnType<BridgeStore['snapshotRequestState']>, pending: ReturnType<BridgeStore['captureDirtyMarks']>): void {
+    const activeFlushed = pending.active && !this.dirtyActive
     const payloadPersisted = !this.dirtyActive && this.dirtyHistoryShards.size === 0
     const pendingRoot = payloadPersisted && this.dirtyRequestsRoot && !this.requestsRootIsV2
     this.restoreRequestState(snap)
     if (pendingRoot) this.dirtyRequestsRoot = true
     else if (activeFlushed) this.dirtyActive = true
+    for (const shard of pending.history) this.dirtyHistoryShards.add(shard)
+    if (pending.rollup) this.dirtyUsageRollup = true
   }
 
   async saveRequest(record: BridgeRequestRecord): Promise<BridgeRequestRecord> {
@@ -941,7 +951,7 @@ export class BridgeStore {
       this.syncRequestRollupInMemory(compacted, true)
       this.indexRequestInMemory(compacted, true)
       if (!this.requestsRootIsV2) this.dirtyRequestsRoot = true
-      const hadDirtyActive = this.dirtyActive
+      const pendingDirty = this.captureDirtyMarks()
       try {
         // Durable boundary: immediately flush new received/notify record (and complete v1->v2 migration if pending).
         if (compacted.status === 'posted' || this.dirtyHistoryShards.size > 0) await this.flushLocked()
@@ -950,7 +960,7 @@ export class BridgeStore {
           if (this.dirtyUsageRollup) this.scheduleFlush()
         }
       } catch (err) {
-        this.rollbackFailedFlush(snap, hadDirtyActive)
+        this.rollbackFailedFlush(snap, pendingDirty)
         throw err
       }
       return cloneRequest(compacted)
@@ -973,7 +983,7 @@ export class BridgeStore {
       this.syncRequestRollupInMemory(updated, true)
       this.indexRequestInMemory(updated, true)
       if (!this.requestsRootIsV2) this.dirtyRequestsRoot = true
-      const hadDirtyActive = this.dirtyActive
+      const pendingDirty = this.captureDirtyMarks()
       // Critical persistence boundary: flush immediately on terminal/posted/error states;
       // coalesce high-frequency intermediate states (`dispatched`, `progress`, reactionId) in 80ms window.
       try {
@@ -987,7 +997,7 @@ export class BridgeStore {
           this.scheduleFlush()
         }
       } catch (err) {
-        if (snap) this.rollbackFailedFlush(snap, hadDirtyActive)
+        if (snap) this.rollbackFailedFlush(snap, pendingDirty)
         throw err
       }
       return cloneRequest(updated)

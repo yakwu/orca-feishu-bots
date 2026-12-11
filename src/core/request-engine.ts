@@ -44,18 +44,22 @@ export const MAX_LAZY_CONTEXTS = 200
 /** Light text only takes the fast route when the conversation has been idle this long (keeps follow-ups like "可以" on the main session). */
 export const FAST_ROUTE_IDLE_MS = 30 * 60_000
 
-// Allowlist-first: the WHOLE message must be a greeting / thanks / ack / presence check (plus trailing particles &
-// punctuation). Anything else — including short real tasks like "跑下测试" — stays on the main route.
+// Allowlist-first: after stripping punctuation / particles, the WHOLE message must be greetings / thanks / acks /
+// presence checks. Anything else — including short real tasks like "跑下测试" — stays on the main route.
+// ReDoS-safe: one flat alternation under a single `+` (no nested quantifiers, alternatives never overlap) + length cap.
+export const FAST_ROUTE_MAX_TEXT_LENGTH = 24
+const LIGHT_SEPARATOR_RE = /[\s,，.。!！?？~～呀啊呢嘛啦哦喔喽👍🙏]/gu
 const LIGHT_TEXT_RE =
-  /^(?:(?:你好|您好|哈喽|嗨|hi|hello|hey|早上好|早安|早|上午好|中午好|下午好|晚上好|晚安|午安|谢谢|多谢|感谢|谢啦|辛苦了?|好的|好|收到|了解|明白|知道了|ok|okay|嗯+|在吗|在不在|在线吗|thanks|thank you|thx|good (?:morning|night))[\s,，.。!！?？~～呀啊哈呢嘛啦哦喔👍🙏]*)+$/iu
+  /^(?:你好|您好|哈|嗨|hi|hello|hey|早上好|早安|早|上午好|中午好|下午好|晚上好|晚安|午安|谢谢|多谢|感谢|谢啦|辛苦了|辛苦|好的|好|收到|了解|明白|知道了|okay|ok|嗯|在吗|在不在|在线吗|thanks|thankyou|thx|goodmorning|goodnight)+$/u
 
 /** Only an owner DM (never group: no @others / relay context) whose entire text is allowlisted small talk. */
 export function isLightweightTextMessage(
   msg: Pick<FeishuIncomingMessage, 'chatType' | 'messageType' | 'parentId' | 'mentions'>,
   promptText: string
 ): boolean {
-  return msg.chatType === 'p2p' && msg.messageType === 'text' && !msg.parentId && !msg.mentions?.length &&
-    LIGHT_TEXT_RE.test(promptText.trim())
+  if (msg.chatType !== 'p2p' || msg.messageType !== 'text' || msg.parentId || msg.mentions?.length) return false
+  const text = promptText.trim()
+  return text.length <= FAST_ROUTE_MAX_TEXT_LENGTH && LIGHT_TEXT_RE.test(text.toLowerCase().replace(LIGHT_SEPARATOR_RE, ''))
 }
 
 function formatUptime(ms: number): string {

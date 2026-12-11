@@ -1497,6 +1497,14 @@ describe('Phase 3: lazy context loading, zero-token slash commands, and tiered f
     // Group messages (incl. @someone-else or relay context) never take the fast route, even for pure greetings.
     const groupBase = { chatType: 'group' as const, messageType: 'text', mentions: [] }
     assert.equal(isLightweightTextMessage(groupBase, '你好'), false)
+    // ReDoS guard: long repetitive input is rejected in linear time.
+    const dmBase = { ...groupBase, chatType: 'p2p' as const }
+    const redosStart = performance.now()
+    assert.equal(isLightweightTextMessage(dmBase, `${'嗯'.repeat(40)}x`), false)
+    assert.equal(isLightweightTextMessage(dmBase, `${'嗯'.repeat(20)}x`), false)
+    assert.ok(performance.now() - redosStart < 50, 'isLightweightTextMessage must not backtrack catastrophically')
+    assert.equal(isLightweightTextMessage(dmBase, '嗯嗯，哈喽～谢谢！'), true)
+    assert.equal(isLightweightTextMessage(dmBase, 'Good morning!'), true)
     assert.equal(isLightweightTextMessage({ ...groupBase, chatType: 'p2p', mentions: [{ key: '@_user_2', openId: 'ou_x', name: 'X' }] }, '谢谢'), false)
     calls.splice(4)
 

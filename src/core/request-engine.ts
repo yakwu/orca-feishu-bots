@@ -41,6 +41,20 @@ import type { BotDispatcher } from './webhook'
 
 const TIMEOUT_RETRY_MS = 30_000, PREPARING_TIMEOUT_RETRY_MS = 5_000, LAZY_BOT_INFO_WAIT_MS = 1_500
 export const MAX_LAZY_CONTEXTS = 200
+export const FAST_ROUTE_MAX_TEXT_RUNES = 40
+/** Light text only takes the fast route when the conversation has been idle this long (keeps follow-ups like "可以" on the main session). */
+export const FAST_ROUTE_IDLE_MS = 30 * 60_000
+
+// ponytail: keyword heuristic for "light" chit-chat; misses are safe (they stay on the main route).
+// Upgrade to a classifier only if the fast route measurably under-triggers.
+const HEAVY_TEXT_RE = /[`\n]|https?:\/\/|www\.|继续|接着|然后|刚才|上面|之前|上一|这个|那个|代码|bug|报错|修复|实现|部署|重构|文档|文件|分析|总结|翻译|continue|again/i
+
+/** Short, self-contained plain text (greeting / ack / quick Q&A) that a fast model can answer without session context. */
+export function isLightweightTextMessage(msg: Pick<FeishuIncomingMessage, 'messageType' | 'parentId'>, promptText: string): boolean {
+  const text = promptText.trim()
+  return msg.messageType === 'text' && !msg.parentId && Boolean(text) &&
+    Array.from(text).length <= FAST_ROUTE_MAX_TEXT_RUNES && !/^[/／!！]/.test(text) && !HEAVY_TEXT_RE.test(text)
+}
 
 function formatUptime(ms: number): string {
   const sec = Math.max(0, Math.floor(ms / 1000))
@@ -235,7 +249,10 @@ export class RequestEngine {
     this.env.emitSnapshot()
 
     return {
-      completion: this.prepareAndDispatch({ msg, decision, record, bot, client, timeoutMs, currentNow }).finally(() =>
+      completion: this.prepareAndDispatch({
+        msg, decision, record, bot, client, timeoutMs, currentNow,
+        conversationIdle: !existingBinding || currentNow - existingBinding.updatedAt > FAST_ROUTE_IDLE_MS
+      }).finally(() =>
         this.preparingRequestIds.delete(record.requestId)
       )
     }
@@ -278,9 +295,9 @@ export class RequestEngine {
 
   private async prepareAndDispatch(input: {
     msg: FeishuIncomingMessage; decision: DispatchDecision; record: BridgeRequestRecord
-    bot: BotProfile; client: FeishuClient | null; timeoutMs: number; currentNow: number
+    bot: BotProfile; client: FeishuClient | null; timeoutMs: number; currentNow: number; conversationIdle: boolean
   }): Promise<IncomingResult> {
-    const { msg, decision, record, bot, client, timeoutMs, currentNow } = input
+    const { msg, decision, record, bot, client, timeoutMs, currentNow, conversationIdle } = input
     const { requestId, targetBot, ownerDm } = record
 
     let promptForBot = decision.promptText
@@ -325,7 +342,9 @@ export class RequestEngine {
     }
 
     const fastUrl = bot.fastWebhookUrl?.trim() ?? ''
-    const useFastRoute = Boolean(fastUrl && !decision.routeExplicit && msg.messageType === 'merge_forward')
+    const useFastRoute = Boolean(
+      fastUrl && !decision.routeExplicit && (msg.messageType === 'merge_forward' || (conversationIdle && isLightweightTextMessage(msg, decision.promptText)))
+    )
     const withRelay = attachGroupRelayPromptContext({
       record,
       sourceBot: bot,
@@ -647,6 +666,7 @@ export class RequestEngine {
         rootPrompt: input.rootPromptHint,
         fromBotName: sourceBot.name,
         previousAnswer: input.previousAnswer,
+        previousRequestId: sourceRecord.requestId,
         handoffTask: input.handoffPrompt
       })
       const withRelay = attachGroupRelayPromptContext({
@@ -747,7 +767,8 @@ export class RequestEngine {
   async handleBotContext(input: { requestId: string }): Promise<CallbackOutcome> {
     await this.env.store.load()
     const req = this.env.store.getRequest(input.requestId)
-    const context = this.lazyContexts.get(input.requestId)
+    // Relay sources persist their full reply, which the next bot lazily fetches (see buildRelayHandoffPrompt).
+    const context = this.lazyContexts.get(input.requestId) ?? (req?.relayToRequestId ? req.finalAnswer : undefined)
     if (!req || req.kind === 'notify' || !context) {
       return { ok: false, code: 'not_found', error: 'context_not_found', message: `No lazy context found for request_id: ${input.requestId}` }
     }
@@ -793,7 +814,7 @@ export class RequestEngine {
         `- **连接状态**：${stateLabel}（在线时长 ${uptime} · 健康度：${health}）`,
         `- **主路由**：\`${defaultRoute.name}\`（Webhook ${defaultRoute.webhookUrl ? '已配置' : '未配置'}）`,
         `- **会话模式**：\`${sessionMode}\``,
-        `- **轻量快路由**：${bot.fastWebhookUrl?.trim() ? '已配置（纯转发摘要自动分流）' : '未配置'}`,
+        `- **轻量快路由**：${bot.fastWebhookUrl?.trim() ? '已配置（纯转发摘要、短文本轻消息自动分流）' : '未配置'}`,
         `- **活跃请求**：当前会话 **${convActive.length}** 条 · 本机器人共 **${botActive.length}** 条`
       ].join('\n')
     } else if (cmd === 'bots') {
@@ -802,7 +823,7 @@ export class RequestEngine {
         `- **\`/${r.name}\`**（${r.isDefault ? '默认主路由' : '次要路由'} · ${r.webhookUrl ? '已配置' : '未配置'}）`
       )
       if (bot.fastWebhookUrl?.trim()) {
-        lines.push('- **轻量快模型路由**（`fastWebhookUrl` · 已配置，自动承接纯转发摘要）')
+        lines.push('- **轻量快模型路由**（`fastWebhookUrl` · 已配置，自动承接纯转发摘要与短文本轻消息）')
       }
       lines.push('', '发送 `/<Bot名> <任务>` 可切换到对应路由（群内需 `@机器人` 或开启免 `@`）。')
       markdown = lines.join('\n')

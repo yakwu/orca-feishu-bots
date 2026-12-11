@@ -1155,7 +1155,7 @@ describe('OrcaWebhookDispatcher & setup-guide', () => {
     assert.ok(AUTOMATION_PROMPT.includes('NO_REPLY'))
     assert.ok(AUTOMATION_PROMPT.includes('op="notify"'))
 
-    // Prompt Cache ordering: dynamic fields (conversation_key, request_id, text) strictly at the end.
+    // Prompt Cache ordering: stable fields first, per-request dynamic fields strictly at the end.
     assert.ok(AUTOMATION_TRIGGER.endsWith('body.conversation_key,body.request_id,body.text'))
     const orderedKeys = Object.keys(
       buildCacheFriendlyPayload({
@@ -1169,7 +1169,7 @@ describe('OrcaWebhookDispatcher & setup-guide', () => {
         received_at: '2026-12-09T00:00:00.000Z'
       })
     )
-    assert.deepEqual(orderedKeys.slice(-3), ['conversation_key', 'request_id', 'text'])
+    assert.deepEqual(orderedKeys, ['target_bot', 'chat_type', 'sender_name', 'conversation_key', 'message_id', 'received_at', 'request_id', 'text'])
 
     const mcp = buildMcpToolCommand('/abs/path/scripts/mcp-bridge.ts', 'CoderBot')
     assert.equal(
@@ -1482,6 +1482,15 @@ describe('Phase 3: lazy context loading, zero-token slash commands, and tiered f
     await manager.handleIncomingMessage(bot.id, makeMsg({ chatId: 'oc_dm_tier', text: '/ReviewBot 看下 PR' }))
     assert.equal(calls[3].url, 'https://hooks.local/review-secret')
 
+    // Short self-contained text in an idle (fresh) conversation -> fast route; follow-ups / heavy text stay on main.
+    await manager.handleIncomingMessage(bot.id, makeMsg({ chatId: 'oc_dm_tier_fresh', text: '早上好呀' }))
+    assert.equal(calls[4].url, 'https://fast.hooks.local/flash-secret')
+    await manager.handleIncomingMessage(bot.id, makeMsg({ chatId: 'oc_dm_tier_fresh', text: '可以，就这么办' }))
+    assert.equal(calls[5].url, 'https://hooks.local/flagship-secret')
+    await manager.handleIncomingMessage(bot.id, makeMsg({ chatId: 'oc_dm_tier_fresh2', text: '看下 https://x.y/z' }))
+    assert.equal(calls[6].url, 'https://hooks.local/flagship-secret')
+    calls.splice(4)
+
     // Clearing fastWebhookUrl restores 100% main routing.
     await manager.updateBot({ botId: bot.id, fastWebhookUrl: '' })
     assert.equal(manager.getSnapshot().bots[0].fastWebhookConfigured, false)
@@ -1648,6 +1657,32 @@ describe('v0.2.3 regressions: strict JSON storage writes, saveRequest rollback, 
     assert.equal(store.hasRequestForMessage(bot.id, 'om_overwrite_failed'), false)
 
     await manager.dispose()
+  })
+
+  test('BridgeStore.updateRequest rolls back memory when a synchronous flush fails so memory never diverges from disk', async () => {
+    const storage = new MemoryStorage()
+    const store = new BridgeStore(storage)
+    await store.saveRequest({
+      requestId: 'req_upd_rb', botId: 'bot_1', appId: 'cli_1', tenantAppScope: 's', messageId: 'om_upd_rb',
+      chatId: 'oc_1', chatType: 'p2p', conversationKey: 'conv_1', senderOpenId: 'ou_1', senderName: 'Owner', rawText: 'hi',
+      promptText: 'hi', targetBot: 'Bot', status: 'dispatched', progressHistory: [], createdAt: 1, updatedAt: 1, deadlineAt: 999
+    })
+    storage.onSet = () => { throw new Error('simulated storage write failure') }
+    await assert.rejects(
+      () => store.updateRequest('req_upd_rb', (r) => ({ ...r, status: 'completed', outcome: 'completed', finalAnswer: 'done', updatedAt: 2 })),
+      /simulated storage write failure/
+    )
+    const after = store.getRequest('req_upd_rb')!
+    assert.equal(after.status, 'dispatched')
+    assert.equal(after.outcome, undefined)
+    assert.equal(after.finalAnswer, undefined)
+
+    // Storage recovers: the retried transition persists and survives a reload.
+    storage.onSet = undefined
+    await store.updateRequest('req_upd_rb', (r) => ({ ...r, status: 'completed', outcome: 'completed', finalAnswer: 'done', updatedAt: 3 }))
+    const reloaded = new BridgeStore(storage)
+    await reloaded.load()
+    assert.equal(reloaded.getRequest('req_upd_rb')?.outcome, 'completed')
   })
 
   test('syncStableMcpBridge atomically mirrors scripts/mcp-bridge.ts and updates on change without polluting ~/.orca-feishu-bots', async () => {

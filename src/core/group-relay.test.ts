@@ -235,7 +235,10 @@ describe('Group multi-bot controlled relay (internal handoff)', () => {
       assert.ok(d0.text.includes('[GroupRelay: round 0/3; peers: Reviewer, Architect;'))
       assert.ok(d0.text.includes('plain @mentions in t do NOT trigger relay'))
       // Prompt cache ordering invariant preserved even when `relay` is attached.
-      assert.deepEqual(Object.keys(buildCacheFriendlyPayload(d0)).slice(-3), ['conversation_key', 'request_id', 'text'])
+      assert.deepEqual(Object.keys(buildCacheFriendlyPayload(d0)).slice(-5), ['relay', 'message_id', 'received_at', 'request_id', 'text'])
+      // Dynamic `[GroupRelay ... id=...]` metadata trails the body so the prompt prefix stays cache-stable.
+      assert.ok(!d0.text.startsWith('[GroupRelay'))
+      assert.ok(d0.text.endsWith(`WITHOUT "to".]`) || d0.text.endsWith('do NOT trigger relay.]'))
 
       // Round 1: Coder completes with reply + relay to Reviewer.
       const coderClient = fx.clients.get(fx.coder.id)!
@@ -357,6 +360,31 @@ describe('Group multi-bot controlled relay (internal handoff)', () => {
       assert.equal(done.ok, true)
       assert.equal(done.relay, undefined)
       assert.equal(fx.dispatches.length, 1)
+    } finally {
+      await fx.manager.dispose()
+    }
+  })
+
+  test('inlines only a short head of long previous replies and serves the full text lazily via op="ctx" on the previous request id', async () => {
+    const fx = await createRelayFixture()
+    try {
+      const res = await fx.manager.handleIncomingMessage(fx.coder.id, makeGroupMsg({ messageId: 'om_long_prev' }))
+      const longAnswer = `开头摘要${'长回复正文'.repeat(600)}结尾标记`
+      const done = await fx.manager.handleBotComplete({ requestId: res.requestId!, answer: longAnswer, relayTo: 'Reviewer', relayPrompt: '请审查' })
+      assert.equal(done.relay?.ok, true)
+      const text = fx.dispatches[1].payload.text
+      assert.ok(text.includes('开头摘要'))
+      assert.ok(!text.includes('结尾标记'))
+      assert.ok(text.includes(`feishu(op="ctx", id="${res.requestId}")`))
+      assert.ok(Array.from(text).length < 1600, `relay prompt too long: ${Array.from(text).length}`)
+      const ctx = await fx.manager.handleBotContext({ requestId: res.requestId! })
+      assert.equal(ctx.ok, true)
+      assert.equal((ctx as { context?: string }).context, longAnswer)
+
+      // Short replies stay fully inline; non-relay completed requests never leak via op="ctx".
+      const res2 = await fx.manager.handleIncomingMessage(fx.coder.id, makeGroupMsg({ messageId: 'om_short_prev' }))
+      await fx.manager.handleBotComplete({ requestId: res2.requestId!, answer: '短回复' })
+      assert.equal((await fx.manager.handleBotContext({ requestId: res2.requestId! })).ok, false)
     } finally {
       await fx.manager.dispose()
     }

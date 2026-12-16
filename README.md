@@ -4,6 +4,10 @@
 
 Connect multiple Feishu or Lark apps to local [Orca](https://github.com/stablyai/orca) Bots. Each app has its own persistent WebSocket, credentials, owner, group permissions and webhook routes. The plugin runs directly in Orca with no third-party runtime dependencies.
 
+<a href="https://yakwu.github.io/orca-feishu-bots/orca-feishu-bots-en.mp4"><img src="./assets/demo-en.jpg" width="720" alt="Dev hands off to Editor, who sends release notes back to the Lark group"></a>
+
+[Watch the English demo (0:41)](https://yakwu.github.io/orca-feishu-bots/orca-feishu-bots-en.mp4)
+
 Choose **Settings → Plugins → Feishu Bots → Language / 语言** to switch between English (`en`) and Simplified Chinese (`zh-CN`). The panel and new bot messages and cards follow this setting. New installations and older settings with a missing or invalid language default to English. Existing bots, secrets, pairings and routes carry over. Saved messages and previously created automation prompts keep their original text.
 
 ## Install

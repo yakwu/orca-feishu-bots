@@ -973,7 +973,7 @@ describe('BotManager: pairing, cross-bot union_id reuse, group modes, timeout la
     } finally { await manager.dispose() }
   })
 
-  test('thread mode keeps mentions, follow-ups and callbacks together and leaves DMs alone', async () => {
+  test('default thread mode keeps mentions, follow-ups and callbacks together and leaves DMs alone', async () => {
     const store = new BridgeStore(new MemoryStorage())
     const client = new MockFeishuClient('ou_worker')
     const manager = new BotManager({
@@ -983,7 +983,8 @@ describe('BotManager: pairing, cross-bot union_id reuse, group modes, timeout la
     })
     try {
       const bot = await manager.createBot({ name: 'Worker', appId: 'cli_thread', appSecret: 'mock', targetBot: 'WorkBot',
-        webhookUrl: 'https://hooks.local/mock', allowedChatIds: 'oc_group', groupReplyMode: 'thread' })
+        webhookUrl: 'https://hooks.local/mock', allowedChatIds: 'oc_group' })
+      assert.equal(bot.groupReplyMode, 'thread')
       const { code } = await manager.createPairingCode(bot.id)
       await manager.handleIncomingMessage(bot.id, makeMsg({ text: '/pair ' + code }))
       const mention = (extra: Partial<FeishuIncomingMessage>) => manager.handleIncomingMessage(bot.id, makeMsg({
@@ -1058,6 +1059,7 @@ describe('BotManager: pairing, cross-bot union_id reuse, group modes, timeout la
       targetBot: 'CoderBot',
       webhookUrl: 'https://hooks.local/coder',
       allowedChatIds: 'oc_grp_1',
+      groupReplyMode: 'in-place',
       allowGroupPrefixWithoutMention: true
     })
     assert.equal(bot.groupReplyMode, 'in-place')
@@ -1154,7 +1156,8 @@ describe('BotManager: pairing, cross-bot union_id reuse, group modes, timeout la
       appSecret: 'sec_t',
       targetBot: 'WorkBot',
       webhookUrl: 'https://hooks.local/work',
-      allowedChatIds: 'oc_grp_ok'
+      allowedChatIds: 'oc_grp_ok',
+      groupReplyMode: 'in-place'
     })
     const { code } = await manager.createPairingCode(bot.id)
     await manager.handleIncomingMessage(bot.id, makeMsg({ chatId: 'oc_dm_t', text: `/pair ${code}` }))

@@ -47,7 +47,7 @@ export interface RemoveBotRouteInput {
   routeName: string
 }
 
-export interface StartRegistrationInput extends Partial<Pick<BotCoreFields, 'name' | 'targetBot' | 'webhookUrl'>> {
+export interface StartRegistrationInput extends Partial<Pick<BotCoreFields, 'name' | 'targetBot' | 'webhookUrl' | 'groupReplyMode'>> {
   botId?: string
   reuseWebhookFromBot?: string
   copyOwnerFromBotId?: string

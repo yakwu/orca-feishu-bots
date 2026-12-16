@@ -6,6 +6,7 @@ import { parseAllowedChatIds, validMemberIds } from '../core/allowlist'
 import { createSerialQueue, errText } from '../core/utils'
 import '../protocol'
 import {
+  DEFAULT_GROUP_REPLY_MODE,
   DEFAULT_SESSION_MODE,
   FEISHU_OPEN_DOMAIN,
   migratePanelTab,
@@ -82,7 +83,14 @@ export const DEFAULT_USAGE_FILTER: UsageFilterState = {
   scene: 'all'
 }
 
+export const GROUP_REPLY_OPTIONS = [
+  { value: 'thread', get label() { return tr('Reply in thread (default)', '以话题回复（默认）') } },
+  { value: 'in-place', get label() { return tr('Reply in group', '群内直接引用回复') } },
+  { value: 'owner-dm', get label() { return tr('DM the owner (private)', 'Owner 私聊回复（群内不留痕）') } }
+] as const
+
 export const EMPTY_ADD_DRAFT: AddBotDraft = {
+  groupReplyMode: DEFAULT_GROUP_REPLY_MODE,
   name: '', appId: '', appSecret: '', domain: FEISHU_OPEN_DOMAIN,
   targetBot: '', targetBotCustom: false, webhookUrl: '', copyOwnerFromBotId: ''
 }
@@ -90,7 +98,7 @@ export const EMPTY_EDIT_DRAFT: EditBotDraft = {
   ...EMPTY_ADD_DRAFT,
   clearWebhook: false, fastWebhookUrl: '', clearFastWebhook: false, botRoutes: '', clearBotRoutes: false, allowedChatIds: '',
   groupTriggerPolicy: 'owner-only', allowedMemberOpenIds: '',
-  allowGroupPrefixWithoutMention: false, groupReplyMode: 'in-place', sessionMode: DEFAULT_SESSION_MODE, autoConnect: true
+  allowGroupPrefixWithoutMention: false, groupReplyMode: DEFAULT_GROUP_REPLY_MODE, sessionMode: DEFAULT_SESSION_MODE, autoConnect: true
 }
 export const EMPTY_ROUTE_DRAFT: AddRouteDraft = { botId: '', routeName: '', routeNameCustom: false, webhookUrl: '' }
 const EMPTY_RESTORED: RestoredDraftScopes = { add: false, edit: false, import: false }
@@ -137,7 +145,8 @@ let enqueueDraft = createSerialQueue()
 
 export const isAddDraftEmpty = (d: AddBotDraft): boolean =>
   !d.name.trim() && !d.appId.trim() && !d.appSecret.trim() && d.domain === FEISHU_OPEN_DOMAIN &&
-  !d.targetBot.trim() && !d.targetBotCustom && !d.webhookUrl.trim() && !d.copyOwnerFromBotId
+  !d.targetBot.trim() && !d.targetBotCustom && !d.webhookUrl.trim() && !d.copyOwnerFromBotId &&
+  (d.groupReplyMode ?? DEFAULT_GROUP_REPLY_MODE) === DEFAULT_GROUP_REPLY_MODE
 
 export const isRouteDraftEmpty = (d: AddRouteDraft): boolean =>
   !d.botId || (!d.routeName.trim() && !d.routeNameCustom && !d.webhookUrl.trim())
@@ -848,6 +857,7 @@ export async function submitCreateBot(): Promise<void> {
       plugin.request('bot.create', {
         name: d.name.trim() || explicitTarget, appId: d.appId.trim(), appSecret: d.appSecret.trim(),
         domain: d.domain, targetBot: explicitTarget || d.name.trim() || 'MyBot',
+        groupReplyMode: d.groupReplyMode ?? DEFAULT_GROUP_REPLY_MODE,
         ...reuseArgs(d.webhookUrl.trim(), explicitTarget),
         ...(d.copyOwnerFromBotId ? { copyOwnerFromBotId: d.copyOwnerFromBotId } : {})
       }),
@@ -906,7 +916,7 @@ export async function startOneClickRegistration(targetBotId?: string): Promise<v
   await rpcAction(
     () =>
       plugin.request('registration.start', {
-        ...(targetBotId ? { botId: targetBotId } : {}),
+        ...(targetBotId ? { botId: targetBotId } : { groupReplyMode: d.groupReplyMode ?? DEFAULT_GROUP_REPLY_MODE }),
         ...(d.name.trim() ? { name: d.name.trim() } : {}),
         ...(targetBot ? { targetBot } : {}),
         ...reuseArgs(d.webhookUrl.trim(), targetBot),

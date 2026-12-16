@@ -188,6 +188,20 @@ describe('Config backup export & import validation', () => {
     await manager.dispose()
   })
 
+  test('legacy profiles and edit drafts default to thread while explicit group replies survive reload', async () => {
+    const storage = new MemoryStorage()
+    await storage.set(STORAGE_KEYS.bots, [{ id: 'legacy' }, { id: 'direct', groupReplyMode: 'in-place' }])
+    await storage.set(STORAGE_KEYS.panelDraft, { addDraft: {}, editingBotId: 'legacy', editDraft: { name: 'Legacy' } })
+    const store = new BridgeStore(storage)
+    const drafts = new PanelDraftStore(storage)
+    await store.load()
+    await drafts.load()
+    assert.equal(store.getBot('legacy')?.groupReplyMode, 'thread')
+    assert.equal(store.getBot('direct')?.groupReplyMode, 'in-place')
+    assert.equal(drafts.get()?.addDraft?.groupReplyMode, 'thread')
+    assert.equal(drafts.get()?.editDraft?.groupReplyMode, 'thread')
+  })
+
   test('rejects invalid backup payloads with clear Chinese error messages', () => {
     const validBot = {
       name: 'Alpha',
@@ -318,8 +332,9 @@ describe('Config backup export & import validation', () => {
       () => parseAndValidateConfigBackup(wrap({ bots: [{ ...validBot, fastWebhookUrl: 'ftp://bad.local/fast' }] })),
       /fastWebhookUrl协议无效/
     )
-    // Legacy v1 backups without sessionMode/fastWebhookUrl default safely to sessionMode='chat'.
-    const legacyDefault = parseAndValidateConfigBackup(wrap({ bots: [validBot] }))
+    assert.equal(parseAndValidateConfigBackup(wrap()).bots[0].groupReplyMode, 'in-place')
+    const legacyDefault = parseAndValidateConfigBackup(wrap({ bots: [{ ...validBot, groupReplyMode: undefined }] }))
+    assert.equal(legacyDefault.bots[0].groupReplyMode, 'thread')
     assert.equal(legacyDefault.bots[0].sessionMode, 'chat')
     assert.equal(legacyDefault.bots[0].fastWebhookUrl, undefined)
     assert.throws(
@@ -472,6 +487,7 @@ describe('PanelDraftStore memory vs storage secret boundary', () => {
         appSecret: 'IN_MEMORY_ONLY_SECRET_ADD',
         domain: FEISHU_OPEN_DOMAIN,
         targetBot: 'DraftOrca',
+        groupReplyMode: 'in-place',
         webhookUrl: 'https://hooks.orca.local/draft',
         copyOwnerFromBotId: ''
       },
@@ -488,7 +504,7 @@ describe('PanelDraftStore memory vs storage secret boundary', () => {
         clearBotRoutes: false,
         allowedChatIds: 'oc_grp_1',
         allowGroupPrefixWithoutMention: true,
-        groupReplyMode: 'thread',
+        groupReplyMode: 'in-place',
         autoConnect: true
       },
       importJsonDraft: '{"schemaVersion":1}',
@@ -521,8 +537,9 @@ describe('PanelDraftStore memory vs storage secret boundary', () => {
     await restartedStore.load()
     const reloaded = restartedStore.get()
     assert.equal(reloaded?.addDraft?.name, 'DraftBot')
+    assert.equal(reloaded?.addDraft?.groupReplyMode, 'in-place')
     assert.equal(reloaded?.addDraft?.appSecret, '')
-    assert.equal(reloaded?.editDraft?.groupReplyMode, 'thread')
+    assert.equal(reloaded?.editDraft?.groupReplyMode, 'in-place')
     assert.equal(reloaded?.editDraft?.allowedChatIds, 'oc_grp_1')
     assert.equal(reloaded?.editDraft?.appSecret, '')
 

@@ -1,6 +1,7 @@
 // Worker-side panel draft store: keeps live form drafts (including in-memory appSecret)
 // across declarative panel unmount/remount, and persists ONLY non-secret fields to `storage:own`.
 import {
+  DEFAULT_GROUP_REPLY_MODE,
   DEFAULT_SESSION_MODE,
   FEISHU_OPEN_DOMAIN,
   isGroupReplyMode,
@@ -28,7 +29,8 @@ const baseBotDraft = (r: Record<string, unknown>) => ({
   name: str(r.name), appId: str(r.appId, 256), appSecret: str(r.appSecret, 512),
   domain: str(r.domain, 256, FEISHU_OPEN_DOMAIN) || FEISHU_OPEN_DOMAIN,
   targetBot: str(r.targetBot, 256), ...(r.targetBotCustom ? { targetBotCustom: true as const } : {}),
-  webhookUrl: str(r.webhookUrl, 4096)
+  webhookUrl: str(r.webhookUrl, 4096),
+  groupReplyMode: isGroupReplyMode(r.groupReplyMode) ? r.groupReplyMode : DEFAULT_GROUP_REPLY_MODE
 })
 
 export function normalizePanelDraft(raw: unknown, now = Date.now()): PanelDraftState | null {
@@ -51,7 +53,6 @@ export function normalizePanelDraft(raw: unknown, now = Date.now()): PanelDraftS
       botRoutes: str(raw.editDraft.botRoutes),
       clearBotRoutes: Boolean(raw.editDraft.clearBotRoutes), allowedChatIds: str(raw.editDraft.allowedChatIds),
       allowGroupPrefixWithoutMention: Boolean(raw.editDraft.allowGroupPrefixWithoutMention),
-      groupReplyMode: isGroupReplyMode(raw.editDraft.groupReplyMode) ? raw.editDraft.groupReplyMode : 'in-place',
       groupTriggerPolicy: raw.editDraft.groupTriggerPolicy === 'allowed-members' || raw.editDraft.groupTriggerPolicy === 'all-members'
         ? raw.editDraft.groupTriggerPolicy : 'owner-only',
       allowedMemberOpenIds: str(raw.editDraft.allowedMemberOpenIds),

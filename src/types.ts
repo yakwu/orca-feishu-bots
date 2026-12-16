@@ -8,6 +8,7 @@ export const LARK_OPEN_DOMAIN = 'https://open.larksuite.com'
 
 export type FeishuChatType = 'p2p' | 'group'
 export type GroupReplyMode = 'in-place' | 'thread' | 'owner-dm'
+export const DEFAULT_GROUP_REPLY_MODE: GroupReplyMode = 'thread'
 export const isGroupReplyMode = (mode: unknown): mode is GroupReplyMode =>
   mode === 'in-place' || mode === 'thread' || mode === 'owner-dm'
 export type GroupTriggerPolicy = 'owner-only' | 'allowed-members' | 'all-members'
@@ -636,6 +637,7 @@ export interface EditBotDraft extends BotCoreFields {
 export interface AddBotDraft
   extends Pick<EditBotDraft, 'name' | 'appId' | 'appSecret' | 'domain' | 'targetBot' | 'targetBotCustom' | 'webhookUrl'> {
   copyOwnerFromBotId: string
+  groupReplyMode?: GroupReplyMode
 }
 
 export interface AddRouteDraft {

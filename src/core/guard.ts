@@ -4,6 +4,7 @@ import { tr } from '../i18n'
 import { createHash, randomInt } from 'node:crypto'
 import { parseAllowedChatIds } from './allowlist'
 import type { FeishuIncomingMessage } from '../feishu/types'
+import { DEFAULT_GROUP_REPLY_MODE } from '../types'
 import type { BotCoreFields, BotRouteEntry, ConversationBinding, FeishuChatType, OwnerPairingState, PendingPairingCode } from '../types'
 
 export const PAIRING_TTL_MS = 10 * 60 * 1000
@@ -235,7 +236,7 @@ export function evaluateIncomingMessage(msg: FeishuIncomingMessage, ctx: GuardCo
   if (!isOwner && (!ownerState.ownerOpenId || localCmd || !permitsGroupMember(ctx, msg.senderOpenId))) {
     return { action: 'reply_only', reason: 'unauthorized_sender', replyText: localCmd ? tr('Only the owner can use local commands.', '仅 Owner 可使用本地命令。') : tr('You do not have permission to use this bot in this group.', '你没有在此群唤醒该机器人的权限。') }
   }
-  const replyInThreadPreferred = ctx.groupReplyMode === 'thread' || Boolean(msg.threadId)
+  const replyInThreadPreferred = (ctx.groupReplyMode ?? DEFAULT_GROUP_REPLY_MODE) === 'thread' || Boolean(msg.threadId)
   if (localCmd) return { action: 'local_command', command: localCmd, replyInThreadPreferred }
   if (!match.prompt) {
     return {

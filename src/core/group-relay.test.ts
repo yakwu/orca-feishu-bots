@@ -317,11 +317,11 @@ describe('Group multi-bot controlled relay (internal handoff)', () => {
       assert.equal(done0.relay?.root_request_id, req0Id)
       assert.deepEqual(done0.relay?.relay_chain, ['Coder', 'Reviewer'])
 
-      // Coder replied with its own identity first, then Reviewer quoted Coder's reply in-place (not a new thread).
+      // Reviewer follows Coder's default thread.
       assert.equal(coderClient.patchedCards.length, 1)
       assert.equal(reviewerClient.repliedCards.length, 1)
       assert.equal(reviewerClient.repliedCards[0].messageId, coderCardId)
-      assert.equal(reviewerClient.repliedCards[0].replyInThread, false)
+      assert.equal(reviewerClient.repliedCards[0].replyInThread, true)
       assert.ok(JSON.stringify(reviewerClient.repliedCards[0].card).includes('群聊接力 · Coder → Reviewer（第 1/3 轮）'))
 
       const req1Id = done0.relay!.request_id!

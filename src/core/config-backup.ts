@@ -4,6 +4,7 @@ import { tr } from '../i18n'
 import { utf8ByteLength } from '../feishu/cards'
 import {
   CONFIG_BACKUP_SCHEMA_VERSION,
+  DEFAULT_GROUP_REPLY_MODE,
   DEFAULT_SESSION_MODE,
   FEISHU_OPEN_DOMAIN,
   isGroupReplyMode,
@@ -87,7 +88,7 @@ export function buildConfigBackup(
         groupTriggerPolicy: bot.groupTriggerPolicy ?? 'owner-only',
         allowedMemberOpenIds: bot.allowedMemberOpenIds ?? '',
         allowGroupPrefixWithoutMention: Boolean(bot.allowGroupPrefixWithoutMention),
-        groupReplyMode: isGroupReplyMode(bot.groupReplyMode) ? bot.groupReplyMode : 'in-place',
+        groupReplyMode: isGroupReplyMode(bot.groupReplyMode) ? bot.groupReplyMode : DEFAULT_GROUP_REPLY_MODE,
         sessionMode: bot.sessionMode === 'new' ? 'new' : DEFAULT_SESSION_MODE,
         autoConnect: bot.autoConnect !== false,
         owner: buildOwnerRecord({
@@ -245,7 +246,7 @@ export function parseAndValidateConfigBackup(rawJson: string): ValidatedConfigBa
       ...(fastWebhookUrl ? { fastWebhookUrl } : {}),
       botRoutes, allowedChatIds, groupTriggerPolicy, allowedMemberOpenIds: members,
       allowGroupPrefixWithoutMention: optBool(rawBot.allowGroupPrefixWithoutMention, tr('{0}: allowGroupPrefixWithoutMention', '{0}的 allowGroupPrefixWithoutMention', p), false),
-      groupReplyMode: mode ?? 'in-place',
+      groupReplyMode: mode ?? DEFAULT_GROUP_REPLY_MODE,
       sessionMode: (sessionMode ?? DEFAULT_SESSION_MODE) as BotSessionMode,
       autoConnect: optBool(rawBot.autoConnect, tr('{0}: autoConnect', '{0}的 autoConnect', p), true),
       owner: validateOwner(rawBot.owner, appId, p)

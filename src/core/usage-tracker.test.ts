@@ -516,7 +516,7 @@ describe('UsageTracker full-chain orchestration recursion & graceful degradation
       ['handoff', 1, 'primary', '拆分子任务'],
       ['worker', 2, 'handoff:msg_handoff_1', '调研代码库']
     ])
-    assert.equal(res.nodes?.[2].edgeLabel, '转交')
+    assert.ok(res.nodes?.every(node => !('edgeLabel' in node)))
   })
 
   test('silently degrades when Orca databases and log directories are missing', async () => {

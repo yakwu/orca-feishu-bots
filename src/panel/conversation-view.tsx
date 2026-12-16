@@ -1,4 +1,5 @@
 // Conversation drill-down: Feishu turns of one conversation, relay hops, and on-demand read-only local Orca session context.
+import { tr } from '../i18n'
 import { Badge, Box, Button, read, RelativeTime, Row, Spinner, Stack, Text } from 'orca'
 import { formatCostUsd, formatTokenCount } from '../core/pricing'
 import { senderRoleLabel, type BridgeSnapshot, type RequestSummary } from '../types'
@@ -13,7 +14,7 @@ import {
   openBotWorkspace
 } from './state'
 
-const SOURCE_LABELS = { journal: 'Orca 会话库', native: '本地原生日志' } as const
+const SOURCE_LABELS = { get journal() { return tr('Orca sessions', 'Orca 会话库') }, get native() { return tr('Local transcript', '本地原生日志') } } as const
 
 function turnCard(req: RequestSummary, current: boolean) {
   const badge = requestBadge(req)
@@ -32,7 +33,7 @@ function turnCard(req: RequestSummary, current: boolean) {
         {req.errorMessage ? (
           <Text size="xs" tone="danger">{req.errorMessage}</Text>
         ) : (req.answerFull ?? req.answerPreview) ? (
-          <Text size="xs" muted>{`${req.targetBot}：${req.answerFull ?? req.answerPreview}`}</Text>
+          <Text size="xs" muted>{tr('{0}: {1}', '{0}：{1}', req.targetBot, req.answerFull ?? req.answerPreview)}</Text>
         ) : null}
       </Stack>
     </Box>
@@ -54,16 +55,16 @@ export function ConversationView(props: { snapshot: BridgeSnapshot }) {
   return (
     <Stack gap="sm">
       <Row justify="between" align="center" gap="xs">
-        <Button size="xs" variant="ghost" onPress={goBackToRoot}>← 动态</Button>
+        <Button size="xs" variant="ghost" onPress={goBackToRoot}>{tr('← Activity', '← 动态')}</Button>
         <Row gap="xs" align="center">
           {hasLocalBot ? (
             <Button size="xs" variant="outline" icon="folder" onPress={() => openBotWorkspace(req.targetBot)}>
-              打开 Bot 工作区
+              {tr('Open bot workspace', '打开 Bot 工作区')}
             </Button>
           ) : null}
           {usageEnabled ? (
             <Button size="xs" variant="outline" icon="file-text" disabled={ctxLoading} onPress={loadLocalContext}>
-              {ctxLoading ? '读取中…' : ctx ? '刷新会话' : '本地会话'}
+              {ctxLoading ? tr('Reading…', '读取中…') : ctx ? tr('Refresh session', '刷新会话') : tr('Local session', '本地会话')}
             </Button>
           ) : null}
         </Row>
@@ -79,10 +80,10 @@ export function ConversationView(props: { snapshot: BridgeSnapshot }) {
 
       {relayTotals ? (
         <Stack gap="xs">
-          <Text size="xs" weight="medium">{`群聊接力链 · ${formatRelayTotals(relayTotals)}`}</Text>
+          <Text size="xs" weight="medium">{tr('Group relay · {0}', '群聊接力链 · {0}', formatRelayTotals(relayTotals))}</Text>
           {relayHops.map((hop, idx) => (
             <Row key={hop.requestId} justify="between" align="center" gap="xs">
-              <Text size="xs" muted truncate>{`${idx + 1}. ${hop.targetBot}${hop.requestId === req.requestId ? '（当前）' : ''}`}</Text>
+              <Text size="xs" muted truncate>{`${idx + 1}. ${hop.targetBot}${hop.requestId === req.requestId ? tr('(current)', '（当前）') : ''}`}</Text>
               <Text size="xs" muted>
                 {hop.usage
                   ? `${formatTokenCount(hop.usage.total.total)} · ${formatCostUsd(hop.usage.costUsd, Boolean(hop.usage.hasUnpricedModels))}`
@@ -94,19 +95,19 @@ export function ConversationView(props: { snapshot: BridgeSnapshot }) {
       ) : null}
 
       {ctxLoading && !ctx ? (
-        <Spinner label="正在读取本地会话" />
+        <Spinner label={tr('Reading local session', '正在读取本地会话')} />
       ) : ctx ? (
         <Stack gap="xs">
           <Text size="xs" weight="medium">
-            {ctx.source === 'none' ? '本地会话' : `本地会话 · ${SOURCE_LABELS[ctx.source]}`}
+            {ctx.source === 'none' ? tr('Local session', '本地会话') : tr('Local session · {0}', '本地会话 · {0}', SOURCE_LABELS[ctx.source])}
           </Text>
           {ctx.messages.length === 0 ? (
-            <Text size="xs" muted>{ctx.reason ?? '没有可显示的消息'}</Text>
+            <Text size="xs" muted>{ctx.reason ?? tr('No messages to display', '没有可显示的消息')}</Text>
           ) : (
             ctx.messages.map((m, idx) => (
               <Box key={`${idx}_${m.at ?? 0}`} padding="sm" border radius="md" background={m.role === 'user' ? 'muted' : 'card'}>
                 <Stack gap="xs">
-                  <Text size="xs" weight="semibold">{m.role === 'user' ? '收到' : req.targetBot}</Text>
+                  <Text size="xs" weight="semibold">{m.role === 'user' ? tr('Received', '收到') : req.targetBot}</Text>
                   <Text size="xs">{m.text}</Text>
                 </Stack>
               </Box>
@@ -116,11 +117,11 @@ export function ConversationView(props: { snapshot: BridgeSnapshot }) {
       ) : null}
 
       <Stack gap="xs">
-        <Text size="xs" weight="medium">飞书往来</Text>
+        <Text size="xs" weight="medium">{tr('Feishu messages', '飞书往来')}</Text>
         {detail ? (
           detail.items.map((item) => turnCard(item, item.requestId === req.requestId))
         ) : (
-          <Spinner label="正在加载会话" />
+          <Spinner label={tr('Loading conversation', '正在加载会话')} />
         )}
       </Stack>
     </Stack>

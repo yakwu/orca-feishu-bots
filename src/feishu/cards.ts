@@ -1,4 +1,5 @@
 // Feishu Interactive Card (JSON 2.0) builders with UTF-8 size fitting (<= 28 KiB).
+import { tr } from '../i18n'
 import type { ProgressEntry } from '../types'
 
 /** Safe ceiling below Feishu's 30 KiB card limit. */
@@ -138,11 +139,11 @@ export function buildChatAppLink(domain: string, chatId: string): string {
 }
 
 const STAGE_META: Record<CardStage, { title: string; template: string; badge: string }> = {
-  received: { title: '已收到请求', template: 'wathet', badge: 'QUEUED' },
-  processing: { title: '正在处理中', template: 'blue', badge: 'WORKING' },
-  completed: { title: '处理完成', template: 'green', badge: 'DONE' },
-  failed: { title: '处理失败', template: 'red', badge: 'FAILED' },
-  timeout: { title: '处理超时', template: 'orange', badge: 'TIMEOUT' }
+  received: { get title() { return tr('Request received', '已收到请求') }, template: 'wathet', badge: 'QUEUED' },
+  processing: { get title() { return tr('In progress', '正在处理中') }, template: 'blue', badge: 'WORKING' },
+  completed: { get title() { return tr('Completed', '处理完成') }, template: 'green', badge: 'DONE' },
+  failed: { get title() { return tr('Failed', '处理失败') }, template: 'red', badge: 'FAILED' },
+  timeout: { get title() { return tr('Timed out', '处理超时') }, template: 'orange', badge: 'TIMEOUT' }
 }
 
 function trimTrunc(text: string, maxRunes: number): string {
@@ -159,7 +160,7 @@ function detailsPanel(content: string) {
     expanded: false,
     padding: '0px',
     header: {
-      title: { tag: 'plain_text', content: '详情' },
+      title: { tag: 'plain_text', content: tr('Details', '详情') },
       icon: { tag: 'standard_icon', token: 'down-small-ccm_outlined', size: '14px 14px' },
       padding: '0px'
     },
@@ -171,11 +172,11 @@ function sourceElements(source: { chatId: string; domain: string }): Record<stri
   return [
     {
       tag: 'markdown',
-      content: '<font color="grey">来源：白名单群聊 · 私密回复（群内不展示进度与结果）</font>'
+      content: tr('<font color="grey">Private reply to an allowed group request. Only you see progress and results.</font>', '<font color="grey">来源：白名单群聊 · 私密回复（群内不展示进度与结果）</font>')
     },
     {
       tag: 'button',
-      text: { tag: 'plain_text', content: '回到来源群聊' },
+      text: { tag: 'plain_text', content: tr('Back to group', '回到来源群聊') },
       type: 'default',
       size: 'small',
       behaviors: [{ type: 'open_url', default_url: buildChatAppLink(source.domain, source.chatId) }]
@@ -204,7 +205,7 @@ export function buildLocalCommandCard(params: {
   return fitCard(trimTrunc(params.markdown, CARD_TEXT_LIMITS.answer), (content) => {
     const elements: Record<string, unknown>[] = [{ tag: 'markdown', content }]
     if (source) elements.push(...sourceElements(source))
-    elements.push(detailsPanel(`Bot：${botName} · Local Command · 0 Token`))
+    elements.push(detailsPanel(tr('Bot: {0} · Local command · 0 tokens', '机器人：{0} · 本地命令 · 0 Token', botName)))
     return {
       schema: '2.0',
       config: { wide_screen_mode: true, update_multi: true },
@@ -227,27 +228,27 @@ export function buildStageCard(input: BuildStageCardParams): Record<string, unkn
   let mainText: string
 
   if (params.stage === 'received') {
-    mainText = `**${params.botName}** 已接收请求，正在派发处理…\n> ${trimTrunc(params.promptPreview, CARD_TEXT_LIMITS.prompt)}`
+    mainText = tr('**{0}** received your request. Dispatching…\n> {1}', '**{0}** 已接收请求，正在派发处理…\n> {1}', params.botName, trimTrunc(params.promptPreview, CARD_TEXT_LIMITS.prompt))
   } else if (params.stage === 'processing') {
     const recentSteps = (params.progressHistory ?? []).slice(-CARD_TEXT_LIMITS.progressEntries)
     const lines =
       recentSteps.length > 0
         ? recentSteps.map((entry) => {
             const text = trimTrunc(entry.text, CARD_TEXT_LIMITS.progressText)
-            return entry.stage ? `- **${trimTrunc(entry.stage, CARD_TEXT_LIMITS.progressStage)}**：${text}` : `- ${text}`
+            return entry.stage ? tr('- **{0}**: {1}', '- **{0}**：{1}', trimTrunc(entry.stage, CARD_TEXT_LIMITS.progressStage), text) : `- ${text}`
           })
-        : [`- 已交由 **${params.botName}** 推进中，等待阶段汇报…`]
-    mainText = `**当前进展**\n${lines.join('\n')}`
+        : [tr('- **{0}** is working on it. Waiting for an update…', '- 已交由 **{0}** 推进中，等待阶段汇报…', params.botName)]
+    mainText = tr('**Progress**\n{0}', '**当前进展**\n{0}', lines.join('\n'))
   } else if (params.stage === 'completed') {
-    mainText = trimTrunc(params.finalAnswer?.trim() || (params.inlineKeys?.length ? '' : '（Bot 已完成处理，但未返回正文）'), CARD_TEXT_LIMITS.answer)
+    mainText = trimTrunc(params.finalAnswer?.trim() || (params.inlineKeys?.length ? '' : tr('(The bot finished without a text reply.)', '（Bot 已完成处理，但未返回正文）')), CARD_TEXT_LIMITS.answer)
   } else if (params.stage === 'timeout') {
     mainText = trimTrunc(
       params.errorMessage?.trim() ||
-        `等待 **${params.botName}** 回传结果超时。可在 Orca 中检查对应自动化运行记录，或重新发送消息重试。`,
+        tr('**{0}** timed out. Check the automation run in Orca or resend your message.', '等待 **{0}** 回传结果超时。可在 Orca 中检查对应自动化运行记录，或重新发送消息重试。', params.botName),
       CARD_TEXT_LIMITS.error
     )
   } else {
-    mainText = `**执行出错**：${trimTrunc(params.errorMessage?.trim() || '未知错误', CARD_TEXT_LIMITS.error)}`
+    mainText = tr('**Error**: {0}', '**执行出错**：{0}', trimTrunc(params.errorMessage?.trim() || tr('Unknown error', '未知错误'), CARD_TEXT_LIMITS.error))
   }
 
   return fitCard(mainText, (content) => {
@@ -263,7 +264,7 @@ export function buildStageCard(input: BuildStageCardParams): Record<string, unkn
     if (params.source) {
       elements.push(...sourceElements(params.source))
     }
-    elements.push(detailsPanel(`Bot：${params.botName}\nRequest：\`${params.requestId}\`\nStatus：${meta.badge}`))
+    elements.push(detailsPanel(tr('Bot: {0}\nRequest: `{1}`\nStatus: {2}', '机器人：{0}\n请求：`{1}`\n状态：{2}', params.botName, params.requestId, meta.badge)))
     return {
       schema: '2.0',
       config: { wide_screen_mode: true, update_multi: true },
@@ -274,7 +275,7 @@ export function buildStageCard(input: BuildStageCardParams): Record<string, unkn
 }
 
 function imageElements(keys: string[] = []) {
-  return keys.map(img_key => ({ tag: 'img', img_key, alt: { tag: 'plain_text', content: '图片' } }))
+  return keys.map(img_key => ({ tag: 'img', img_key, alt: { tag: 'plain_text', content: tr('Image', '图片') } }))
 }
 
 export function buildNotifyCard(params: {
@@ -296,11 +297,11 @@ export function buildNotifyCard(params: {
     if (source) {
       elements.push(...sourceElements(source))
     }
-    elements.push(detailsPanel(`Bot：${botName}\nNotify：\`${notifyId}\`\nStatus：NOTIFY`))
+    elements.push(detailsPanel(tr('Bot: {0}\nNotification: `{1}`\nStatus: NOTIFY', '机器人：{0}\n通知：`{1}`\n状态：NOTIFY', botName, notifyId)))
     return {
       schema: '2.0',
       config: { wide_screen_mode: true, update_multi: true },
-      header: cardHeader('indigo', `${botName} · 消息推送`),
+      header: cardHeader('indigo', tr('{0} · Notification', '{0} · 消息推送', botName)),
       body: { elements }
     }
   })

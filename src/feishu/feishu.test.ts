@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
 import { createServer, type HttpUpgradeSocket } from 'node:http'
 import { gunzipSync } from 'node:zlib'
-import { assert, describe, test } from 'orca/testing'
+import { afterEach, assert, beforeEach, describe, test } from 'orca/testing'
+import { setLanguage } from '../i18n'
 import { buildChatAppLink, buildLocalCommandCard, buildNotifyCard, buildStageCard, jsonByteLength, MAX_CARD_BYTES } from './cards'
 import {
   BARE_FORWARD_TASK,
@@ -77,6 +78,9 @@ function decodeClientWsFrame(buf: Uint8Array): { opcode: number; payload: Uint8A
   }
   return { opcode, payload }
 }
+
+beforeEach(() => setLanguage('zh-CN'))
+afterEach(() => setLanguage('en'))
 
 describe('pbbp2 frame codec & fragment reassembly', () => {
   test('round-trips control and data frames with headers and payload', () => {
@@ -547,6 +551,18 @@ describe('AppRegistrationClient one-click OAuth 2.0 Device Grant', () => {
 })
 
 describe('cards, message parsing, and context isolation', () => {
+  test('switches card labels while preserving user content and literal placeholders', () => {
+    const input = { stage: 'received' as const, botName: 'Bot {1}', requestId: 'req_1', promptPreview: '任务 $& {0}' }
+    setLanguage('en')
+    const english = JSON.stringify(buildStageCard(input))
+    assert.ok(english.includes('Bot {1} · Request received'))
+    assert.ok(english.includes('任务 $& {0}'))
+    setLanguage('zh-CN')
+    const chinese = JSON.stringify(buildStageCard(input))
+    assert.ok(chinese.includes('Bot {1} · 已收到请求'))
+    assert.ok(chinese.includes('任务 $& {0}'))
+  })
+
   test('卡片默认折叠排查信息，正文和状态标题保持可见', () => {
     function checkDetails(card: Record<string, unknown>, expected: string[]) {
       assert.equal(card.schema, '2.0')
@@ -563,7 +579,7 @@ describe('cards, message parsing, and context isolation', () => {
       }
       assert.equal(panel.expanded, false)
       assert.equal(panel.header.title.content, '详情')
-      for (const field of ['Bot：Coder', ...expected]) {
+      for (const field of ['机器人：Coder', ...expected]) {
         assert.ok(panel.elements[0].content.includes(field))
         assert.ok(!JSON.stringify(elements[0]).includes(field))
       }
@@ -573,10 +589,10 @@ describe('cards, message parsing, and context isolation', () => {
     const stages = [['received', 'QUEUED'], ['processing', 'WORKING'], ['completed', 'DONE'], ['failed', 'FAILED'], ['timeout', 'TIMEOUT']] as const
     for (const [stage, status] of stages) {
       const card = buildStageCard({ stage, botName, requestId: 'req_123', promptPreview: '任务', finalAnswer: '完成' })
-      checkDetails(card, ['Request：`req_123`', 'Status：' + status])
+      checkDetails(card, ['请求：`req_123`', '状态：' + status])
     }
-    checkDetails(buildNotifyCard({ botName, notifyId: 'ntf_123', text: '通知' }), ['Notify：`ntf_123`', 'Status：NOTIFY'])
-    checkDetails(buildLocalCommandCard({ botName, title: '帮助', markdown: '命令' }), ['Local Command', '0 Token'])
+    checkDetails(buildNotifyCard({ botName, notifyId: 'ntf_123', text: '通知' }), ['通知：`ntf_123`', '状态：NOTIFY'])
+    checkDetails(buildLocalCommandCard({ botName, title: '帮助', markdown: '命令' }), ['本地命令', '0 Token'])
   })
 
   test('fits oversized cards under 28 KiB and builds owner-dm AppLink button', () => {

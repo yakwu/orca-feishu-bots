@@ -1,5 +1,6 @@
 // Zero-dependency Feishu persistent WebSocket client (`pbbp2.Frame`), heartbeat,
 // exponential backoff + jitter reconnect, extending FeishuOpenApiClient with BotInfoTracker.
+import { tr } from '../i18n'
 import { errText, unrefTimer } from '../core/utils'
 import type { BotConnectionSnapshot } from '../types'
 import { describeMessageContent } from './context'
@@ -136,7 +137,7 @@ export class FeishuWsClient extends FeishuOpenApiClient implements FeishuClient 
         if (this.running) this.scheduleReconnect('WebSocket connection closed')
       })
       ws.addEventListener('error', () => {
-        if (this.running) this.setStatus({ state: 'error', since: Date.now(), error: 'WebSocket transport error' })
+        if (this.running) this.setStatus({ state: 'error', since: Date.now(), error: tr('WebSocket transport error', 'WebSocket 连接异常') })
       })
     } catch (err) { this.scheduleReconnect(errText(err)) }
   }

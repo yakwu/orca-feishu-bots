@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { JsonValue } from 'orca/host'
-import { assert, describe, test } from 'orca/testing'
+import { afterEach, assert, beforeEach, describe, test } from 'orca/testing'
+import { setLanguage } from '../i18n'
 import type {
   FeishuBotInfo,
   FeishuClient,
@@ -223,6 +224,9 @@ test('group membership never grants DM, local command, unpaired, or mention-free
   ctx.ownerState = {}
   assert.equal(check(), 'reply_only')
 })
+
+beforeEach(() => setLanguage('zh-CN'))
+afterEach(() => setLanguage('en'))
 
 describe('BoundedCollection & BridgeStore storage quota', () => {
   test('pages oversized collections across keys and reloads cleanly', async () => {

@@ -2,7 +2,8 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { JsonValue } from 'orca/host'
-import { assert, describe, test } from 'orca/testing'
+import { afterEach, assert, beforeEach, describe, test } from 'orca/testing'
+import { setLanguage } from '../i18n'
 import type { FeishuClient, FeishuMessageHandler, FeishuStatusHandler } from '../feishu/types'
 import { DEFAULT_GLOBAL_SETTINGS, type BotConnectionSnapshot, type LocalOrcaBot } from '../types'
 import { BotManager, type SecretStore } from './bot-manager'
@@ -88,6 +89,9 @@ class StubClient implements FeishuClient {
     return []
   }
 }
+
+beforeEach(() => setLanguage('zh-CN'))
+afterEach(() => setLanguage('en'))
 
 describe('discoverLocalOrcaBots', () => {
   test('returns empty array safely when baseDir does not exist', async () => {

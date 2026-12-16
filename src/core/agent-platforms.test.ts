@@ -1,11 +1,15 @@
 import { readFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { assert, describe, test } from 'orca/testing'
+import { afterEach, assert, beforeEach, describe, test } from 'orca/testing'
+import { setLanguage } from '../i18n'
 import { AGENT_PLATFORMS, formatOrcaBotOptionLabel, resolveAgentPlatform } from './agent-platforms'
 
 const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const
+
+beforeEach(() => setLanguage('zh-CN'))
+afterEach(() => setLanguage('en'))
 
 describe('agent-platforms', () => {
   test('maps known agent names case-insensitively to formatted labels and PNG asset paths', () => {

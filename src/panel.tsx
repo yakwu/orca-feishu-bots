@@ -1,4 +1,5 @@
 // Root declarative panel for Orca Feishu Bots (`feishu-bots`) with MECE 2-Tab + iOS Push/Pop navigation.
+import { tr } from './i18n'
 import { Badge, Button, Callout, EmptyState, Heading, IconButton, read, Row, set, Spinner, Stack, Tab, Tabs, Text, type PanelContext } from 'orca'
 import { migratePanelTab } from './types'
 import { AddBotForm } from './panel/add-bot'
@@ -30,7 +31,7 @@ export default function FeishuBotsPanel() {
   const selectedId = read(selectedBotIdAtom)
   const notice = read(noticeAtom)
 
-  if (!snap) return <Stack gap="sm" align="center"><Spinner label="正在加载 Feishu Bots 状态" /></Stack>
+  if (!snap) return <Stack gap="sm" align="center"><Spinner label={tr('Loading Feishu Bots', '正在加载 Feishu Bots 状态')} /></Stack>
 
   const selectedBot = snap.bots.find((b) => b.id === selectedId) ?? snap.bots[0] ?? null
   const { totalBots, connectedBots } = snap.stats
@@ -41,7 +42,7 @@ export default function FeishuBotsPanel() {
     <Callout tone={notice.tone} icon={notice.tone === 'danger' ? 'error' : 'check'}>
       <Row justify="between" align="center" gap="xs">
         <Text size="xs">{notice.text}</Text>
-        <IconButton icon="close" label="关闭提示" size="xs" variant="ghost" onPress={() => set(noticeAtom, null)} />
+        <IconButton icon="close" label={tr('Dismiss', '关闭提示')} size="xs" variant="ghost" onPress={() => set(noticeAtom, null)} />
       </Row>
     </Callout>
   ) : null
@@ -102,30 +103,30 @@ export default function FeishuBotsPanel() {
       <Row justify="between" align="center" wrap>
         <Row gap="xs" align="center">
           <Heading level={2}>Feishu Bots</Heading>
-          <Badge tone={onlineTone}>{`${connectedBots}/${totalBots} 在线`}</Badge>
+          <Badge tone={onlineTone}>{tr('{0}/{1} online', '{0}/{1} 在线', connectedBots, totalBots)}</Badge>
         </Row>
         <Row gap="xs" align="center">
-          <IconButton icon="add" label="添加机器人" tooltip="添加机器人" size="xs" variant="ghost" onPress={() => openAddView()} />
-          <IconButton icon="settings" label="数据与连接工具" tooltip="数据与连接工具" size="xs" variant="ghost" onPress={openToolsView} />
+          <IconButton icon="add" label={tr('Add bot', '添加机器人')} tooltip={tr('Add bot', '添加机器人')} size="xs" variant="ghost" onPress={() => openAddView()} />
+          <IconButton icon="settings" label={tr('Data and connections', '数据与连接工具')} tooltip={tr('Data and connections', '数据与连接工具')} size="xs" variant="ghost" onPress={openToolsView} />
         </Row>
       </Row>
 
       {noticeBanner}
 
       {snap.bots.length === 0 ? (
-        <EmptyState title="尚未添加飞书机器人" icon="bot">
+        <EmptyState title={tr('No Feishu bots yet', '尚未添加飞书机器人')} icon="bot">
           <Row gap="xs" wrap>
-            <Button size="sm" variant="solid" tone="accent" icon="zap" onPress={() => openAddView('one-click')}>一键创建</Button>
-            <Button size="sm" variant="outline" icon="settings" onPress={() => openAddView('manual')}>手动接入</Button>
-            <Button size="sm" variant="ghost" icon="upload" onPress={openToolsView}>导入配置</Button>
+            <Button size="sm" variant="solid" tone="accent" icon="zap" onPress={() => openAddView('one-click')}>{tr('Quick setup', '一键创建')}</Button>
+            <Button size="sm" variant="outline" icon="settings" onPress={() => openAddView('manual')}>{tr('Manual setup', '手动接入')}</Button>
+            <Button size="sm" variant="ghost" icon="upload" onPress={openToolsView}>{tr('Import configuration', '导入配置')}</Button>
           </Row>
         </EmptyState>
       ) : (
-        <Tabs label="主视图" value={tab} onChange={(v) => setActiveTab(v as PanelTab)}>
-          <Tab value="bots" label={`机器人 (${snap.bots.length})`} icon="bot">
+        <Tabs label={tr('Main view', '主视图')} value={tab} onChange={(v) => setActiveTab(v as PanelTab)}>
+          <Tab value="bots" label={tr('Bots ({0})', '机器人 ({0})', snap.bots.length)} icon="bot">
             <BotList bots={snap.bots} localOrcaBots={snap.localOrcaBots} selectedId={selectedBot?.id ?? null} />
           </Tab>
-          <Tab value="activity" label={`动态 (${retainedCount})`} icon="activity">
+          <Tab value="activity" label={tr('Activity ({0})', '动态 ({0})', retainedCount)} icon="activity">
             <ActivityView snapshot={snap} />
           </Tab>
         </Tabs>

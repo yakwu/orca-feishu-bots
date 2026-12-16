@@ -1,4 +1,5 @@
 // Pure agent platform display metadata and plugin asset icon mapping (zero Node built-ins).
+import { tr } from '../i18n'
 import type { LocalOrcaBot } from '../types'
 
 export type AgentPlatformKey = 'claude' | 'antigravity' | 'codex' | 'gemini' | 'opencode' | 'default'
@@ -64,7 +65,7 @@ export function formatOrcaBotOptionLabel(
     parts.push(resolveAgentPlatform(bot.agent).label)
   }
   if (hasReusableWebhook) {
-    parts.push('可复用 Webhook')
+    parts.push(tr('Saved webhook', '可复用 Webhook'))
   }
   return parts.join(' · ')
 }

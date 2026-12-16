@@ -1,5 +1,6 @@
 // Delivery helpers for Feishu cards: in-place quoted reply vs owner-dm private reply,
 // terminal card patching/fallback, late post-timeout delivery, and proactive notify delivery.
+import { tr } from '../i18n'
 import { randomUUID } from 'node:crypto'
 import type { CallbackOutcome } from '../bridge/callback-server'
 import { buildNotifyCard, buildStageCard, type BuildStageCardParams } from '../feishu/cards'
@@ -44,7 +45,7 @@ export function authorizeDeliveryTarget(
   )
   if (!base.allowed) return base
   if (target.ownerDm && ownerState.ownerOpenId !== target.ownerDm.openId) {
-    return { allowed: false, reason: 'not_owner_dm', message: 'The Owner this request replied to privately is no longer paired.' }
+    return { allowed: false, reason: 'not_owner_dm', message: tr('The Owner this request replied to privately is no longer paired.', '收到私聊回复的 Owner 已解除绑定。') }
   }
   return { allowed: true }
 }
@@ -57,11 +58,11 @@ export function authorizeRecordDelivery(
   record: BridgeRequestRecord
 ): { ok: true; bot: BotProfile; ownerState: OwnerPairingState } | { ok: false; reason: string; message: string } {
   const bot = env.getBot(record.botId)
-  if (!bot) return { ok: false, reason: 'bot_removed', message: 'This conversation belongs to a removed bot.' }
+  if (!bot) return { ok: false, reason: 'bot_removed', message: tr('This conversation belongs to a removed bot.', '该会话所属的机器人已删除。') }
   const ownerState = env.store.getOwnerState(bot.id)
   if (record.senderRole === 'member' && (record.chatType !== 'group' || record.ownerDm ||
       record.pairedOwnerOpenId !== ownerState.ownerOpenId || !permitsGroupMember(bot, record.senderOpenId))) {
-    return { ok: false, reason: 'member_not_allowed', message: '群成员权限或 Owner 绑定已变更。' }
+    return { ok: false, reason: 'member_not_allowed', message: tr('Group permissions or owner pairing changed.', '群成员权限或 Owner 绑定已变更。') }
   }
   const decision = authorizeDeliveryTarget(
     { chatId: record.chatId, chatType: record.chatType, tenantAppScope: resolveRecordTenantAppScope(env, record, bot), ownerDm: record.ownerDm },
@@ -110,7 +111,7 @@ export const summarizeText = (text: string, maxLen: number): string => {
 export const alreadySettledOutcome = (existing: BridgeRequestRecord): CallbackOutcome => ({
   ok: false,
   code: 'already_settled',
-  message: `Request ${existing.requestId} is already settled (${existing.outcome ?? existing.status}); use feishu(op="notify", ck, t) for follow-ups.`
+  message: tr('Request {0} is already settled ({1}); use feishu(op="notify", ck, t) for follow-ups.', '请求 {0} 已结束（{1}），后续消息请用 feishu(op="notify", ck, t)。', existing.requestId, existing.outcome ?? existing.status)
 })
 
 export function ownerDmTargetFor(
@@ -215,7 +216,7 @@ async function deliverCardPatchOrNew(params: {
       : usePostNewFallback
         ? await postNewCard(client, { chatId: record.chatId, anchorMessageId: record.messageId, replyInThread: Boolean(record.threadId) }, fallbackCard, uuid, env.log, check)
         : await client.replyCard({ messageId: record.messageId, card: fallbackCard, replyInThread: Boolean(record.threadId), uuid: uuid.slice(0, 50) }, check)
-    if (!reply.messageId) return { ok: false, error: 'Feishu returned no message_id' }
+    if (!reply.messageId) return { ok: false, error: tr('Feishu returned no message_id', '飞书未返回 message_id') }
     return { ok: true, reply, patched: false }
   } catch (err) {
     return { ok: false, error: errText(err) }
@@ -223,14 +224,14 @@ async function deliverCardPatchOrNew(params: {
 }
 
 async function markDeliveryBlocked(env: DeliveryEnv, staged: BridgeRequestRecord, reason: string): Promise<CallbackOutcome> {
-  const message = `投递已拦截（权限已变更）：${summarizeText(reason, 200)}`
+  const message = tr('Delivery blocked after a permission change: {0}', '投递已拦截（权限已变更）：{0}', summarizeText(reason, 200))
   env.log(`terminal delivery blocked for ${staged.requestId}: ${reason}`)
   await env.store.updateRequest(staged.requestId, (cur) => ({ ...cur, status: 'posted', deliveryBlocked: true, deliveryError: message, updatedAt: env.now() }))
   return { ok: false, code: 'forbidden', message }
 }
 
 async function recordDeliveryFailure(env: DeliveryEnv, staged: BridgeRequestRecord, reason: string): Promise<CallbackOutcome> {
-  const message = `结果已记录，但投递到飞书失败（重连后自动重试）：${summarizeText(reason, 200)}`
+  const message = tr('Result saved. Delivery failed and will retry on reconnect: {0}', '结果已记录，但投递到飞书失败（重连后自动重试）：{0}', summarizeText(reason, 200))
   env.log(`terminal delivery failed for ${staged.requestId}: ${reason}`)
   await env.store.updateRequest(staged.requestId, (cur) => ({ ...cur, deliveryError: message, updatedAt: env.now() }))
   return { ok: false, code: 'delivery_failed', message }
@@ -244,7 +245,7 @@ export function deliveryGuard(env: DeliveryEnv, record: BridgeRequestRecord, cli
         (record.kind === 'notify' && !env.store.getBinding(record.conversationKey)) ||
         (record.ownerDm?.chatId && current.ownerState.ownerDmChatId !== record.ownerDm.chatId) ||
         (record.chatType === 'group' && !record.ownerDm && current.bot.groupReplyMode === 'owner-dm')) {
-      throw new Error('投递权限、目标或连接已变更。')
+      throw new Error(tr('Delivery permissions, destination or connection changed.', '投递权限、目标或连接已变更。'))
     }
   }
 }
@@ -254,7 +255,7 @@ export async function deliverTerminalCard(env: DeliveryEnv, staged: BridgeReques
   const auth = authorizeRecordDelivery(env, staged)
   if (!auth.ok) return markDeliveryBlocked(env, staged, auth.message)
   const client = env.getClient(auth.bot.id)
-  if (!client) return recordDeliveryFailure(env, staged, 'Feishu transport not connected')
+  if (!client) return recordDeliveryFailure(env, staged, tr('Feishu transport not connected', '飞书未连接'))
 
   const effectiveOwnerDm = resolveEffectiveOwnerDm(staged, auth.bot, auth.ownerState)
   const images = inlineKeys(staged.media)
@@ -279,7 +280,7 @@ export async function deliverTerminalCard(env: DeliveryEnv, staged: BridgeReques
   const card = buildRecordCard(
     staged, auth.bot,
     { stage: outcome, progressHistory: staged.progressHistory, inlineKeys: images,
-      finalAnswer: staged.finalAnswer || (nativeId && !images?.length ? '附件已发送。' : undefined), errorMessage: staged.errorMessage },
+      finalAnswer: staged.finalAnswer || (nativeId && !images?.length ? tr('Attachments sent.', '附件已发送。') : undefined), errorMessage: staged.errorMessage },
     effectiveOwnerDm
   )
   const canPatch = Boolean(staged.progressMessageId && (!effectiveOwnerDm || staged.ownerDm))
@@ -313,16 +314,16 @@ export async function deliverLateResult(
 ): Promise<CallbackOutcome> {
   const { requestId } = existing
   if (lateDeliveries.has(requestId)) {
-    return { ok: false, code: 'already_settled', message: `Late result for ${requestId} is already being delivered.` }
+    return { ok: false, code: 'already_settled', message: tr('Late result for {0} is already being delivered.', '正在投递请求 {0} 的迟到结果。', requestId) }
   }
   const auth = authorizeRecordDelivery(env, existing)
   if (!auth.ok) {
-    if (auth.reason === 'bot_removed') return { ok: false, code: 'forbidden', message: `Request ${requestId} timed out and its bot was removed.` }
+    if (auth.reason === 'bot_removed') return { ok: false, code: 'forbidden', message: tr('Request {0} timed out and its bot was removed.', '请求 {0} 已超时，机器人已删除。', requestId) }
     env.log(`late ${outcome} for ${requestId} rejected (${auth.reason})`)
-    return { ok: false, code: 'forbidden', message: `Request ${requestId} timed out and its conversation can no longer receive messages: ${auth.message}` }
+    return { ok: false, code: 'forbidden', message: tr('Request {0} timed out and its conversation can no longer receive messages: {1}', '请求 {0} 已超时，会话无法接收消息：{1}', requestId, auth.message) }
   }
   const client = env.getClient(auth.bot.id)
-  if (!client) return { ok: false, code: 'unavailable', message: `Request ${requestId} timed out and ${auth.bot.name} is offline; reconnect and retry.` }
+  if (!client) return { ok: false, code: 'unavailable', message: tr('Request {0} timed out and {1} is offline; reconnect and retry.', '请求 {0} 已超时，{1} 已离线，请重连后重试。', requestId, auth.bot.name) }
 
   const effectiveOwnerDm = resolveEffectiveOwnerDm(existing, auth.bot, auth.ownerState)
   const base = { stage: outcome, progressHistory: existing.progressHistory, finalAnswer: detail.finalAnswer, errorMessage: detail.errorMessage }
@@ -333,12 +334,12 @@ export async function deliverLateResult(
       env, client, record: existing, effectiveOwnerDm,
       canPatch: Boolean(existing.status !== 'posted' && existing.progressMessageId && (!effectiveOwnerDm || existing.ownerDm)),
       patchCard: buildRecordCard(existing, auth.bot, base, effectiveOwnerDm),
-      fallbackCard: buildRecordCard(existing, auth.bot, { ...base, note: '该请求此前已等待超时，以下是 Bot 稍后回传的结果。' }, effectiveOwnerDm),
+      fallbackCard: buildRecordCard(existing, auth.bot, { ...base, note: tr('This result arrived after the request timed out.', '该请求此前已等待超时，以下是 Bot 稍后回传的结果。') }, effectiveOwnerDm),
       uuid: `${requestId}-late`, usePostNewFallback: true
     })
     if (!sent.ok) {
       env.log(`late ${outcome} for ${requestId} could not be posted: ${sent.error}`)
-      return { ok: false, code: 'delivery_failed', message: `Request ${requestId} timed out and posting late result failed: ${sent.error}` }
+      return { ok: false, code: 'delivery_failed', message: tr('Request {0} timed out and posting late result failed: {1}', '请求 {0} 已超时，迟到结果发送失败：{1}', requestId, sent.error) }
     }
 
     const at = env.now()
@@ -356,13 +357,13 @@ export async function deliverLateResult(
     })
     env.log(`late ${outcome} for ${requestId} delivered as ${sent.patched ? 'patched_card' : 'new_message'}`)
     env.emitSnapshot()
-    const kindWord = outcome === 'completed' ? 'answer' : 'error'
+    const kindWord = outcome === 'completed' ? tr('answer', '答复') : tr('error', '错误信息')
     return {
       ok: true,
       ...(sent.patched ? {} : { delivery: 'new_message' as const }),
       message: sent.patched
-        ? `Request ${requestId} had timed out while offline; the original card was updated with the ${kindWord}.`
-        : `Request ${requestId} had already timed out; the ${kindWord} was delivered as a new message.`
+        ? tr('Request {0} had timed out while offline; the original card was updated with the {1}.', '请求 {0} 在离线时超时，已将{1}更新到原卡片。', requestId, kindWord)
+        : tr('Request {0} had already timed out; the {1} was delivered as a new message.', '请求 {0} 已超时，{1}已作为新消息发送。', requestId, kindWord)
     }
   } finally {
     lateDeliveries.delete(requestId)
@@ -372,9 +373,9 @@ export async function deliverLateResult(
 export async function deliverBotNotify(env: DeliveryEnv, input: NotifyInput): Promise<CallbackOutcome> {
   await env.store.load()
   const binding: ConversationBinding | undefined = env.store.getBinding(input.conversationKey)
-  if (!binding) return { ok: false, code: 'not_found', message: 'Unknown conversation_key: use the conversation_key from a Feishu webhook payload.' }
+  if (!binding) return { ok: false, code: 'not_found', message: tr('Unknown conversation_key: use the conversation_key from a Feishu webhook payload.', '会话标识无效，请使用飞书 Webhook 中的 conversation_key。') }
   const bot = env.getBot(binding.botId)
-  if (!bot) return { ok: false, code: 'forbidden', message: 'This conversation belongs to a removed bot.' }
+  if (!bot) return { ok: false, code: 'forbidden', message: tr('This conversation belongs to a removed bot.', '该会话所属的机器人已删除。') }
   const ownerState = env.store.getOwnerState(bot.id)
   const decision = authorizeDeliveryTarget(binding, bot, ownerState)
   if (!decision.allowed) {
@@ -385,10 +386,10 @@ export async function deliverBotNotify(env: DeliveryEnv, input: NotifyInput): Pr
   const forceOwnerDm = binding.chatType === 'group' && bot.groupReplyMode === 'owner-dm'
   const ownerDm = forceOwnerDm ? resolveEffectiveOwnerDm({ chatType: binding.chatType }, bot, ownerState) : undefined
   if (forceOwnerDm && !ownerDm) {
-    return { ok: false, code: 'forbidden', message: 'No Owner is paired for this bot; private owner-dm notification cannot be delivered.' }
+    return { ok: false, code: 'forbidden', message: tr('No Owner is paired for this bot; private owner-dm notification cannot be delivered.', '请先完成 Owner 认主，再发送私聊通知。') }
   }
   const client = env.getClient(bot.id)
-  if (!client) return { ok: false, code: 'unavailable', message: `Feishu transport for ${bot.name} is offline; reconnect and retry.` }
+  if (!client) return { ok: false, code: 'unavailable', message: tr('Feishu transport for {0} is offline; reconnect and retry.', '{0} 已离线，请重连后重试。', bot.name) }
 
   const signature = input.attachments ? fingerprint([binding.conversationKey, input.runId, input.text, input.attachments]) : undefined
   const at = env.now()
@@ -408,7 +409,7 @@ export async function deliverBotNotify(env: DeliveryEnv, input: NotifyInput): Pr
   const check = deliveryGuard(env, record, client)
   try {
     if (input.attachments && signature) {
-      if (record.ownerDm?.openId !== ownerDm?.openId) throw new Error('通知目标已变更。')
+      if (record.ownerDm?.openId !== ownerDm?.openId) throw new Error(tr('Notification destination changed.', '通知目标已变更。'))
       if (!record.media) {
         record.media = await uploadAttachments(client, input.attachments, signature, check, binding.conversationKey, env.attachmentRoot)
         await env.store.saveRequest(record)
@@ -446,6 +447,6 @@ export async function deliverBotNotify(env: DeliveryEnv, input: NotifyInput): Pr
   if (!errorMessage) await env.store.touchBinding(binding.conversationKey, at).catch(() => undefined)
   env.emitSnapshot()
   return errorMessage
-    ? { ok: false, code: 'delivery_failed', message: input.attachments ? errorMessage : `Feishu rejected the message: ${errorMessage}`, notify_id: notifyId }
+    ? { ok: false, code: 'delivery_failed', message: input.attachments ? errorMessage : tr('Feishu rejected the message: {0}', '飞书拒绝了消息：{0}', errorMessage), notify_id: notifyId }
     : { ok: true, delivery: 'new_message', notify_id: notifyId }
 }

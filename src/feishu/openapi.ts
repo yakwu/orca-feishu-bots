@@ -1,5 +1,6 @@
 // Feishu/Lark OpenAPI REST client (tenant token cache, bot info, IM messages/cards/reactions)
 // and BotInfoTracker with exponential backoff + jitter + coalesced lazy refresh.
+import { tr } from '../i18n'
 import { errText, redactSecrets, unrefTimer } from '../core/utils'
 import { maskFeishuId, type BotInfoStatus } from '../types'
 import { parseRawMessageItems } from './context'
@@ -75,7 +76,7 @@ export class FeishuOpenApiClient {
     })
     const body = (await res.json()) as { code?: number; msg?: string; data?: { URL?: string; ClientConfig?: WsEndpointResult['config'] } }
     if (!res.ok || body.code !== 0 || !body.data?.URL) {
-      throw new Error(`Feishu ws/endpoint failed (HTTP ${res.status}, code=${body.code}): ${body.msg ?? 'unknown'}`)
+      throw new Error(tr('Feishu ws/endpoint failed (HTTP {0}, code={1}): {2}', '飞书长连接地址获取失败（HTTP {0}，code={1}）：{2}', res.status, body.code, body.msg ?? 'unknown'))
     }
     return { url: body.data.URL, config: body.data.ClientConfig }
   }
@@ -88,7 +89,7 @@ export class FeishuOpenApiClient {
     })
     const body = (await res.json()) as { code?: number; msg?: string; tenant_access_token?: string; expire?: number }
     if (!res.ok || body.code !== 0 || !body.tenant_access_token) {
-      throw new Error(`Feishu tenant_access_token failed (HTTP ${res.status}, code=${body.code}): ${body.msg ?? 'unknown'}`)
+      throw new Error(tr('Feishu tenant_access_token failed (HTTP {0}, code={1}): {2}', '飞书 tenant_access_token 获取失败（HTTP {0}，code={1}）：{2}', res.status, body.code, body.msg ?? 'unknown'))
     }
     this.tokenCache = { token: body.tenant_access_token, expiresAt: now + (body.expire ?? 7200) * 1000 }
     return this.tokenCache.token
@@ -135,14 +136,14 @@ export class FeishuOpenApiClient {
         continue
       }
       if (!res.ok || typeof body?.code !== 'number' || body.code !== 0) {
-        const err = new Error(`Feishu API ${method} ${path} failed (HTTP ${res.status}, code=${body?.code}): ${body?.msg ?? 'unknown'}`) as Error & { feishuCode?: number; httpStatus: number }
+        const err = new Error(tr('Feishu API {0} {1} failed (HTTP {2}, code={3}): {4}', '飞书 API {0} {1} 调用失败（HTTP {2}，code={3}）：{4}', method, path, res.status, body?.code, body?.msg ?? 'unknown')) as Error & { feishuCode?: number; httpStatus: number }
         err.httpStatus = res.status
         if (definiteResponse) err.feishuCode = body?.code
         throw err
       }
       return (body.data ?? body) as T
     }
-    throw new Error(`Feishu API ${method} ${path} failed after token refresh retry`)
+    throw new Error(tr('Feishu API {0} {1} failed after token refresh retry', '刷新令牌后重试飞书 API {0} {1} 失败', method, path))
   }
 
   private readonly senderNames = new Map<string, { expires: number; result: Promise<string | undefined> }>()
@@ -200,7 +201,7 @@ export class FeishuOpenApiClient {
       const data = await this.apiRequest<{ message_id?: string; thread_id?: string }>('POST', endpoint, {
         msg_type: p.msgType, content: p.content, reply_in_thread: inThread, ...(uuid ? { uuid } : {})
       }, undefined, check)
-      if (!data.message_id) throw new Error('Feishu reply returned no message_id')
+      if (!data.message_id) throw new Error(tr('Feishu reply returned no message_id', '飞书回复未返回 message_id'))
       return { messageId: data.message_id, threadId: data.thread_id, repliedInThread: inThread }
     }
     if (!p.replyInThread) return attempt(false, p.uuid)
@@ -233,7 +234,7 @@ export class FeishuOpenApiClient {
     form.set(type, new Blob([data]), name)
     const result = await this.apiRequest<Record<string, string>>('POST', `/open-apis/im/v1/${type}s`, form, undefined, check)
     const key = result[`${type}_key`]
-    if (typeof key !== 'string' || !key.trim() || key.length > 256) throw new Error('飞书未返回有效的资源标识。')
+    if (typeof key !== 'string' || !key.trim() || key.length > 256) throw new Error(tr('Feishu returned an invalid resource ID.', '飞书未返回有效的资源标识。'))
     return key
   }
 
@@ -253,7 +254,7 @@ export class FeishuOpenApiClient {
       'POST', `/open-apis/im/v1/messages?receive_id_type=${encodeURIComponent(target.receiveIdType)}`,
       { receive_id: target.receiveId, msg_type: type, content, ...(uuid ? { uuid } : {}) }, undefined, check
     )
-    if (!data.message_id) throw new Error('Feishu message create returned no message_id')
+    if (!data.message_id) throw new Error(tr('Feishu message create returned no message_id', '飞书发送消息后未返回 message_id'))
     return { messageId: data.message_id }
   }
 
@@ -334,7 +335,7 @@ export class BotInfoTracker {
         const info = await this.opts.fetchBotInfo()
         if (attemptGen !== this.generation) return { openId: this.state.botOpenId, appName: this.state.botName }
         const openId = info.openId?.trim() || undefined, appName = info.appName?.trim() || undefined
-        if (!openId) throw new Error('bot/v3/info returned empty open_id')
+        if (!openId) throw new Error(tr('bot/v3/info returned empty open_id', 'bot/v3/info 返回了空的 open_id'))
         this.state = { botOpenId: openId, botName: appName ?? this.state.botName, botInfoStatus: 'ok', botInfoError: undefined, botInfoLastAttemptAt: attemptAt, botInfoRetryCount: 0 }
         this.opts.onUpdate(this.getSnapshot())
         return { openId, appName: this.state.botName }

@@ -1,5 +1,6 @@
 // Authenticated loopback-only (`127.0.0.1`) callback & Streamable HTTP MCP server.
 // Writes a mode-0600 runtime descriptor (`~/.orca-feishu-bots/runtime.json`) for `scripts/mcp-bridge.ts`.
+import { tr } from '../i18n'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
@@ -294,10 +295,10 @@ export class LocalCallbackServer {
   private async dispatchCallback(kind: CallbackKind, body: Record<string, unknown>): Promise<CallbackOutcome> {
     let attachments: Attachment[] | undefined
     if (body.attachments !== undefined) {
-      if (kind !== 'notify' && kind !== 'complete') return { ok: false, code: 'invalid_params', message: '仅 done 和 notify 支持附件。' }
+      if (kind !== 'notify' && kind !== 'complete') return { ok: false, code: 'invalid_params', message: tr('Only done and notify support attachments.', '仅 done 和 notify 支持附件。') }
       const fields = kind === 'notify' ? ['text', 't'] : ['answer', 't']
       if (fields.some(key => body[key] != null && typeof body[key] !== 'string')) {
-        return { ok: false, code: 'invalid_params', message: '附件正文需要字符串。' }
+        return { ok: false, code: 'invalid_params', message: tr('Attachment text must be a string.', '附件正文需要字符串。') }
       }
       try { attachments = parseAttachments(body.attachments) }
       catch (err) { return { ok: false, code: 'invalid_params', message: errText(err) } }

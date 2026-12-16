@@ -1,5 +1,6 @@
 import type { JsonValue } from 'orca/host'
-import { assert, describe, test } from 'orca/testing'
+import { afterEach, assert, beforeEach, describe, test } from 'orca/testing'
+import { setLanguage } from '../i18n'
 import type { FeishuClient, FeishuIncomingMessage, FeishuMessageHandler, FeishuStatusHandler } from '../feishu/types'
 import {
   DEFAULT_GLOBAL_SETTINGS,
@@ -216,6 +217,9 @@ async function createRelayFixture(opts: {
     }
   }
 }
+
+beforeEach(() => setLanguage('zh-CN'))
+afterEach(() => setLanguage('en'))
 
 describe('Group multi-bot controlled relay (internal handoff)', () => {
   test('members retain identity, never relay, and cannot redirect replies into Owner DM', async () => {

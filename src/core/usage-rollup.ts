@@ -1,4 +1,5 @@
 // Pure Daily Usage Rollup accounting, delta updates, request filtering, and usage report aggregation.
+import { tr } from '../i18n'
 import {
   maskFeishuId,
   type BotProfile,
@@ -425,9 +426,9 @@ function sceneKeyOf(chatType: 'p2p' | 'group', repliedToOwnerDm: boolean): 'p2p'
 }
 
 const SCENE_LABELS: Readonly<Record<'p2p' | 'group' | 'group-owner-dm', string>> = {
-  p2p: '私聊',
-  group: '群聊',
-  'group-owner-dm': '群聊→私聊'
+  get p2p() { return tr('Direct message', '私聊') },
+  get group() { return tr('Group', '群聊') },
+  get 'group-owner-dm'() { return tr('Group → DM', '群聊→私聊') }
 }
 
 export function buildUsageReport(

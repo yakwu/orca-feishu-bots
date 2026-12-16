@@ -1,4 +1,5 @@
 // Reusable local Orca Bot dropdown picker, shared WebhookField, and domain options. Pure UI module.
+import { tr } from '../i18n'
 import { Box, IconButton, Image, Input, Row, Select, Stack, Text } from 'orca'
 import { formatOrcaBotOptionLabel, resolveAgentPlatform } from '../core/agent-platforms'
 import { lookupKnownWebhookBot } from '../core/routes'
@@ -27,8 +28,8 @@ export function OrcaBotPicker(props: {
 }) {
   const {
     label,
-    customLabel = '自定义 Orca Bot 名称',
-    refreshLabel = '刷新本地 Orca Bot 列表',
+    customLabel = tr('Custom Orca Bot name', '自定义 Orca Bot 名称'),
+    refreshLabel = tr('Refresh local Orca Bots', '刷新本地 Orca Bot 列表'),
     value,
     customMode,
     localOrcaBots,
@@ -48,7 +49,7 @@ export function OrcaBotPicker(props: {
     <IconButton
       icon="refresh"
       label={refreshLabel}
-      tooltip="重新扫描 ~/.orca/bots"
+      tooltip={tr('Rescan ~/.orca/bots', '重新扫描 ~/.orca/bots')}
       size="xs"
       variant="ghost"
       disabled={disabled || refreshing}
@@ -70,7 +71,7 @@ export function OrcaBotPicker(props: {
       value: b.name,
       label: formatOrcaBotOptionLabel(b, Boolean(lookupKnownWebhookBot(knownWebhookBots, b.name)))
     })),
-    { value: CUSTOM_ORCA_BOT_VALUE, label: '自定义输入…' }
+    { value: CUSTOM_ORCA_BOT_VALUE, label: tr('Enter manually…', '自定义输入…') }
   ]
   const selectValue = customMode || isUnknownValue ? CUSTOM_ORCA_BOT_VALUE : matchedBot?.name
   const selectedBot = !customMode ? matchedBot : undefined
@@ -82,7 +83,7 @@ export function OrcaBotPicker(props: {
         <Select
           label={label}
           value={selectValue}
-          placeholder="选择本地 Orca Bot"
+          placeholder={tr('Choose a local Orca Bot', '选择本地 Orca Bot')}
           options={options}
           disabled={disabled}
           onChange={(next) => onChange(next === CUSTOM_ORCA_BOT_VALUE ? value : next, next === CUSTOM_ORCA_BOT_VALUE)}
@@ -112,7 +113,7 @@ export function WebhookReuseHint(props: { info: KnownWebhookBotInfo }) {
   return (
     <Box paddingX="sm" paddingY="xs" radius="sm" border="success" background="success">
       <Text size="xs" tone="success">
-        {`✓ 已匹配「${info.botName}」保存的 Webhook URL（来自 ${detail}），留空提交即可自动复用；填写新 URL 则覆盖`}
+        {tr('✓ Saved webhook for “{0}” from {1}. Leave blank to reuse or enter a new URL to override.', '✓ 已匹配「{0}」保存的 Webhook URL（来自 {1}），留空提交即可自动复用；填写新 URL 则覆盖', info.botName, detail)}
       </Text>
     </Box>
   )
@@ -128,7 +129,7 @@ export function WebhookField(props: {
   onChange: (value: string) => void
 }) {
   const { label, value, knownWebhook, showReuseHint, fallbackPlaceholder = 'https://...', disabled, onChange } = props
-  const placeholder = showReuseHint && knownWebhook ? `将自动复用 (${knownWebhook.maskedUrl})` : fallbackPlaceholder
+  const placeholder = showReuseHint && knownWebhook ? tr('Reuse saved URL ({0})', '将自动复用 ({0})', knownWebhook.maskedUrl) : fallbackPlaceholder
   return (
     <Stack gap="xs">
       <Input label={label} type="password" value={value} placeholder={placeholder} disabled={disabled} onChange={onChange} />

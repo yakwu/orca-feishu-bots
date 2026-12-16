@@ -1,4 +1,5 @@
 // Thin trusted-worker assembly layer for Orca Feishu Bots (`feishu-bots`).
+import { resolveLanguage, setLanguage, tr } from './i18n'
 import type { Disposable, OrcaWorkerApi } from 'orca/worker'
 import { defaultRuntimeDescriptorPath, LocalCallbackServer } from './bridge/callback-server'
 import { BotManager, type FeishuClientFactory } from './core/bot-manager'
@@ -46,6 +47,7 @@ export function parseGlobalSettings(raw: Record<string, unknown>): GlobalSetting
   const clamp = (v: unknown, lo: number, hi: number, fb: number, round = false): number =>
     typeof v === 'number' && Number.isFinite(v) && (round || Number.isInteger(v)) ? Math.max(lo, Math.min(hi, round ? Math.round(v) : v)) : fb
   return {
+    language: resolveLanguage(raw.language),
     callbackPort: clamp(raw.callbackPort, 0, 65535, DEFAULT_GLOBAL_SETTINGS.callbackPort),
     requestTimeoutSec: clamp(raw.requestTimeoutSec, 5, 3600, DEFAULT_GLOBAL_SETTINGS.requestTimeoutSec, true),
     autoConnect: typeof raw.autoConnect === 'boolean' ? raw.autoConnect : DEFAULT_GLOBAL_SETTINGS.autoConnect,
@@ -106,6 +108,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   const now = testOverrides?.now ?? Date.now
   const log = (m: string): void => orca.log(m)
   let settings = parseGlobalSettings((await orca.settings.get()) as Record<string, unknown>)
+  setLanguage(settings.language)
   let pluginDirInfo: PluginDirInfo = UNRESOLVED_PLUGIN_DIR
   let registrationState: RegistrationSnapshot = { state: 'idle' }
   let registrationAbort: AbortController | null = null
@@ -120,10 +123,14 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     const { totalBots: total, connectedBots: connected } = snap.stats
     const hasErr = snap.bots.some((b) => b.connection.state === 'error')
     const hasConn = snap.bots.some((b) => b.connection.state === 'connecting')
-    const text = total === 0 ? 'Feishu: No Bots' : connected > 0 ? `Feishu: ${connected}/${total}` : hasConn ? 'Feishu: Connecting' : hasErr ? 'Feishu: Error' : 'Feishu: Offline'
+    let text = tr('Feishu: Offline', '飞书：离线')
+    if (total === 0) text = tr('Feishu: No Bots', '飞书：暂无机器人')
+    else if (connected > 0) text = tr('Feishu: {0}/{1}', '飞书：{0}/{1}', connected, total)
+    else if (hasConn) text = tr('Feishu: Connecting', '飞书：连接中')
+    else if (hasErr) text = tr('Feishu: Error', '飞书：连接异常')
     const tone = total === 0 ? 'neutral' : connected === total ? 'success' : connected > 0 || hasConn ? 'warning' : hasErr ? 'danger' : 'neutral'
     void orca.host.call('statusBar.update', {
-      id: 'feishu-bots-status', text, icon: 'bot', tone, tooltip: `${connected}/${total} Feishu bots online (click to reconnect)`
+      id: 'feishu-bots-status', text, icon: 'bot', tone, tooltip: tr('{0}/{1} Feishu bots online (click to reconnect)', '{0}/{1} 个飞书机器人在线（点击重连）', connected, total)
     }).catch(() => undefined)
   }
 
@@ -172,8 +179,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   }
 
   const setRegError = (err: unknown): RegistrationSnapshot => {
-    registrationState = err instanceof AppRegistrationError && err.code === 'cancelled'
-      ? { state: 'cancelled' } : { state: 'failed', error: errText(err) }
+    const code = err instanceof AppRegistrationError ? err.code : 'unknown'
+    registrationState = code === 'cancelled' ? { state: 'cancelled' } : { state: 'failed', errorCode: code }
     manager.emitSnapshot()
     return { ...registrationState }
   }
@@ -188,7 +195,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       const targetBotName = input?.targetBot?.trim() || input?.name?.trim() || 'OrcaBot'
       const pending = await registrationClient.begin({
         addons: buildMinimalAddons(), appName: input?.name?.trim() || `${targetBotName} (Orca)`,
-        appDescription: 'Orca Feishu Bots bridge assistant', source: 'orca-feishu-bots', signal: ctrl.signal,
+        appDescription: tr('Orca Feishu Bots bridge assistant', 'Orca 飞书机器人桥接助手'), source: 'orca-feishu-bots', signal: ctrl.signal,
         onStatus: (s) => {
           if (registrationAbort !== ctrl) return
           if (s.status === 'domain_switched') registrationState = { ...registrationState, brand: s.brand }
@@ -286,15 +293,15 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     panels.handle('bot.openWorkspace', async ({ targetBot }) => {
       const name = targetBot.trim().toLowerCase()
       const bot = manager.getSnapshot().localOrcaBots.find((b) => b.name.toLowerCase() === name)
-      if (!bot) return { opened: false, reason: `本机 ~/.orca/bots 下没有「${targetBot}」` }
+      if (!bot) return { opened: false, reason: tr('“{0}” not found in ~/.orca/bots', '本机 ~/.orca/bots 下没有「{0}」', targetBot) }
       try {
         const { workspaces } = (await orca.host.call('workspace.list')) as { workspaces: { id: string; kind: string; path: string }[] }
         const ws = findBotHomeWorkspace(workspaces, bot.dirName)
-        if (!ws) return { opened: false, reason: `Orca 中未找到「${bot.name}」的工作区` }
+        if (!ws) return { opened: false, reason: tr('Orca workspace for “{0}” not found', 'Orca 中未找到「{0}」的工作区', bot.name) }
         await orca.host.call('workspace.open', { workspaceId: ws.id })
         return { opened: true }
       } catch (err) {
-        return { opened: false, reason: `无法打开工作区：${errText(err)}` }
+        return { opened: false, reason: tr('Could not open workspace: {0}', '无法打开工作区：{0}', errText(err)) }
       }
     }),
     panels.handle('history.stats', () => manager.getStorageStats()),
@@ -304,25 +311,27 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     orca.commands.register('feishu-bots.reconnect', async () => {
       await manager.reconnectAll()
       const s = manager.getSnapshot().stats
-      return `Feishu Bots: ${s.connectedBots}/${s.totalBots} online`
+      return tr('Feishu Bots: {0}/{1} online', '飞书机器人：{0}/{1} 在线', s.connectedBots, s.totalBots)
     }),
     orca.commands.register('feishu-bots.generate-pairing-code', async (args) => {
       const botId = typeof args === 'object' && args !== null && 'botId' in args && typeof (args as { botId?: unknown }).botId === 'string'
         ? (args as { botId: string }).botId : store.listBots()[0]?.id
-      return botId ? `Pairing code (valid 10m): /pair ${(await manager.createPairingCode(botId)).code}` : 'No Feishu bots configured yet.'
+      return botId ? tr('Pairing code (valid 10m): /pair {0}', '配对码（10 分钟内有效）：/pair {0}', (await manager.createPairingCode(botId)).code) : tr('No Feishu bots configured yet.', '尚未配置飞书机器人。')
     }),
     orca.commands.register('feishu-bots.status', () => {
       const s = manager.getSnapshot().stats
-      return `${s.connectedBots}/${s.totalBots} bots online · ${s.inFlight} in-flight · ${s.completed} completed`
+      return tr('{0}/{1} bots online · {2} in-flight · {3} completed', '{0}/{1} 个机器人在线 · {2} 条处理中 · {3} 条已完成', s.connectedBots, s.totalBots, s.inFlight, s.completed)
     }),
     orca.settings.onDidChange(async () => {
       const next = parseGlobalSettings((await orca.settings.get()) as Record<string, unknown>)
+      const languageChanged = next.language !== settings.language
       const portChanged = next.callbackPort !== settings.callbackPort
       const usageChanged = next.enableUsageAttribution !== settings.enableUsageAttribution
       settings = next
+      setLanguage(next.language)
       if (portChanged) await startCallbackServer(settings.callbackPort).catch((err) => log(`callback server restart failed: ${errText(err)}`))
       if (usageChanged) manager.syncUsageAttributionSetting()
-      manager.emitSnapshot()
+      manager.emitSnapshot({ immediate: languageChanged })
     })
   )
 

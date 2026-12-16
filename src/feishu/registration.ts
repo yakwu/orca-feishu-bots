@@ -1,5 +1,6 @@
 // Zero-dependency OAuth 2.0 Device Grant client for Feishu/Lark one-click agent app creation.
 // Keeps `device_code` inside closure and never logs `device_code`, `user_code`, or `client_secret`.
+import { tr } from '../i18n'
 import { gzipSync } from 'node:zlib'
 import { errText, isPlainObject, redactSecrets, sleepUnref, unrefTimer } from '../core/utils'
 import { FEISHU_OPEN_DOMAIN, LARK_OPEN_DOMAIN } from '../types'
@@ -67,28 +68,28 @@ export class AppRegistrationClient {
 
   async begin(options: StartRegistrationOptions = {}): Promise<PendingAppRegistration> {
     const signal = options.signal ?? new AbortController().signal
-    if (signal.aborted) throw new AppRegistrationError('cancelled', 'Registration was cancelled')
+    if (signal.aborted) throw new AppRegistrationError('cancelled', tr('Registration was cancelled', '已取消创建应用'))
     let data: Record<string, unknown>
     try {
       data = await this.post(this.opts.accountsBase, {
         action: 'begin', archetype: 'PersonalAgent', auth_method: 'client_secret', request_user_info: 'open_id tenant_brand'
       }, signal)
     } catch (err) {
-      if (signal.aborted) throw new AppRegistrationError('cancelled', 'Registration was cancelled')
+      if (signal.aborted) throw new AppRegistrationError('cancelled', tr('Registration was cancelled', '已取消创建应用'))
       throw err
     }
 
     const deviceCode = readStr(data, 'device_code'), userCode = readStr(data, 'user_code'), errorCode = readStr(data, 'error')
     if (errorCode) {
-      throw new AppRegistrationError('server_error', redactSecrets(`Registration begin failed: ${readStr(data, 'error_description') || errorCode}`, [deviceCode, userCode]))
+      throw new AppRegistrationError('server_error', redactSecrets(tr('Registration begin failed: {0}', '发起应用创建失败：{0}', readStr(data, 'error_description') || errorCode), [deviceCode, userCode]))
     }
-    if (!deviceCode) throw new AppRegistrationError('invalid_response', 'Registration begin response is missing device_code')
+    if (!deviceCode) throw new AppRegistrationError('invalid_response', tr('Registration begin response is missing device_code', '创建应用时未返回 device_code'))
     const rawUri = readStr(data, 'verification_uri_complete')
-    if (!rawUri && !userCode) throw new AppRegistrationError('invalid_response', 'Registration begin response has no verification link')
+    if (!rawUri && !userCode) throw new AppRegistrationError('invalid_response', tr('Registration begin response has no verification link', '创建应用时未返回验证链接'))
 
     let link: URL
     try { link = rawUri ? new URL(rawUri) : new URL(`/page/launcher?user_code=${encodeURIComponent(userCode)}`, FEISHU_OPEN_DOMAIN) }
-    catch { throw new AppRegistrationError('invalid_response', 'Registration begin response has no usable verification link') }
+    catch { throw new AppRegistrationError('invalid_response', tr('Registration begin response has no usable verification link', '创建应用时返回的验证链接无效')) }
     link.searchParams.set('from', 'sdk'); link.searchParams.set('tp', 'sdk'); link.searchParams.set('source', options.source ?? 'orca-feishu-bots')
     if (options.appName) link.searchParams.set('name', options.appName)
     if (options.appDescription) link.searchParams.set('desc', options.appDescription)
@@ -110,13 +111,13 @@ export class AppRegistrationClient {
     const { deviceCode, userCode, expiresAt, signal } = ctx
     let base = this.opts.accountsBase, brand: TenantBrand = 'feishu', switched = false
     let intervalMs = ctx.intervalMs, transientFailures = 0, skipWait = false
-    const cancelled = () => new AppRegistrationError('cancelled', 'Registration was cancelled')
+    const cancelled = () => new AppRegistrationError('cancelled', tr('Registration was cancelled', '已取消创建应用'))
 
     for (;;) {
       if (!skipWait) await this.opts.sleep(intervalMs, signal)
       skipWait = false
       if (signal.aborted) throw cancelled()
-      if (this.opts.now() >= expiresAt) throw new AppRegistrationError('expired', 'The verification link expired before it was confirmed')
+      if (this.opts.now() >= expiresAt) throw new AppRegistrationError('expired', tr('The verification link expired before it was confirmed', '验证链接已过期，请重新创建'))
 
       let data: Record<string, unknown>
       try { data = await this.post(base, { action: 'poll', device_code: deviceCode }, signal); transientFailures = 0 }
@@ -149,8 +150,8 @@ export class AppRegistrationClient {
       const desc = redactSecrets(readStr(data, 'error_description') || error, [deviceCode, userCode, clientSecret])
       if (!error || error === 'authorization_pending') ctx.onStatus?.({ status: 'polling' })
       else if (error === 'slow_down') { intervalMs += 5_000; ctx.onStatus?.({ status: 'slow_down', intervalMs }) }
-      else if (error === 'access_denied') throw new AppRegistrationError('access_denied', desc || 'The user denied the app creation')
-      else if (error === 'expired_token') throw new AppRegistrationError('expired', desc || 'The verification link expired')
+      else if (error === 'access_denied') throw new AppRegistrationError('access_denied', desc || tr('The user denied the app creation', '用户拒绝创建应用'))
+      else if (error === 'expired_token') throw new AppRegistrationError('expired', desc || tr('The verification link expired', '验证链接已过期'))
       else throw new AppRegistrationError('server_error', desc)
     }
   }
@@ -166,9 +167,9 @@ export class AppRegistrationClient {
       })
       const text = await res.text()
       let parsed: unknown
-      try { parsed = JSON.parse(text) } catch { throw new AppRegistrationError('invalid_response', `HTTP ${res.status}: registration response is not JSON`) }
-      if (!isPlainObject(parsed)) throw new AppRegistrationError('invalid_response', `HTTP ${res.status}: registration response is not an object`)
-      if (res.status >= 500 && !readStr(parsed, 'error')) throw new AppRegistrationError('network', `HTTP ${res.status} from registration endpoint`)
+      try { parsed = JSON.parse(text) } catch { throw new AppRegistrationError('invalid_response', tr('HTTP {0}: registration response is not JSON', 'HTTP {0}：应用创建接口未返回 JSON', res.status)) }
+      if (!isPlainObject(parsed)) throw new AppRegistrationError('invalid_response', tr('HTTP {0}: registration response is not an object', 'HTTP {0}：应用创建接口未返回对象', res.status))
+      if (res.status >= 500 && !readStr(parsed, 'error')) throw new AppRegistrationError('network', tr('HTTP {0} from registration endpoint', '应用创建接口返回 HTTP {0}', res.status))
       return parsed
     } catch (err) {
       if (err instanceof AppRegistrationError) throw err

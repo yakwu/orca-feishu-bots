@@ -1,5 +1,6 @@
 import type { JsonValue } from 'orca/host'
-import { assert, describe, test } from 'orca/testing'
+import { afterEach, assert, beforeEach, describe, test } from 'orca/testing'
+import { setLanguage } from '../i18n'
 import type { FeishuClient, FeishuMessageHandler, FeishuStatusHandler } from '../feishu/types'
 import {
   CONFIG_BACKUP_SCHEMA_VERSION,
@@ -97,6 +98,9 @@ class StubClient implements FeishuClient {
     return []
   }
 }
+
+beforeEach(() => setLanguage('zh-CN'))
+afterEach(() => setLanguage('en'))
 
 describe('Config backup export & import validation', () => {
   test('exports versioned schema v1 with routes, allowlist, and owner while strictly excluding App Secret', async () => {

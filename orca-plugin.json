@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "feishu-bots",
   "name": "Feishu Bots",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "Bridge multiple Feishu/Lark self-built bots over persistent WebSocket to your local Orca Bots, with optional local-only token usage and cost attribution.",
   "repository": "https://github.com/yakwu/orca-feishu-bots",
   "license": "MIT",
@@ -60,7 +60,10 @@
         "title": "Language / 语言",
         "description": "Language for the panel, bot messages and cards. Use en for English or zh-CN for 简体中文.",
         "type": "string",
-        "enum": ["en", "zh-CN"],
+        "enum": [
+          "en",
+          "zh-CN"
+        ],
         "default": "en"
       },
       {

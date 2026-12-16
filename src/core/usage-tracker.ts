@@ -2,6 +2,7 @@
 // Traces a Feishu bridge request across primary Bot session logs (Claude Code, Antigravity, Codex),
 // same-engine subagents, dispatched Orca Workers, and cross-bot handoff/question chains.
 // 100% read-only, cross-platform safe, gracefully degrades when SQLite/files are missing or locked.
+import { tr } from '../i18n'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -132,10 +133,10 @@ const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi
 const REQ_ID_RE = /\breq_[0-9a-f-]{8,}\b/i
 const PRIMARY_NODE_ID = 'primary'
 const EDGE_LABELS: Readonly<Record<Exclude<UsageNodeRole, 'primary'>, string>> = {
-  subagent: '子 Agent',
-  worker: '派发 Worker',
-  handoff: '转交',
-  question: '询问'
+  get subagent() { return tr('Subagent', '子 Agent') },
+  get worker() { return tr('Dispatch worker', '派发 Worker') },
+  get handoff() { return tr('Handoff', '转交') },
+  get question() { return tr('Ask', '询问') }
 }
 
 /** Parents top-level nodes (no `parentId`) under `parentId`; nested descendants keep their own parent. */
@@ -1405,7 +1406,7 @@ export class UsageTracker {
         }
       } catch { /* unreadable log */ }
     }
-    return { source: 'none', sessionId, messages: [], reason: '未找到该会话的本地记录' }
+    return { source: 'none', sessionId, messages: [], reason: tr('Local session history unavailable', '未找到该会话的本地记录') }
   }
 
   private async loadBotDirectoryMap(): Promise<Map<string, BotDirInfo>> {

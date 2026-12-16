@@ -133,7 +133,7 @@ await runScenario('3. owner-dm 隐私隔离 + notify 不泄露 (CE-1)', async ()
   assert.equal(ntf.ok, true)
   assert.equal(client.replies.length, grpBefore)
   assert.ok(client.sentCards.length >= dmBefore + 2)
-  assert.ok(JSON.stringify(client.sentCards[client.sentCards.length - 1].card).includes('回到来源群聊'))
+  assert.ok(JSON.stringify(client.sentCards[client.sentCards.length - 1].card).includes('Back to group'))
   assert.equal((await manager.handleBotComplete({ requestId: res.requestId!, answer: '已开工' })).ok, true)
 })
 
@@ -218,7 +218,7 @@ await runScenario('8. 零 Token 本地指令 /status 与 /cancel (Phase 3)', asy
   assert.equal(cancelled.reason, 'local_cancel')
   assert.equal(dispatched.length, dispAfterLive)
   assert.equal(manager.hasActiveTimer(live.requestId!), false)
-  assert.ok(client.patches.some((p) => JSON.stringify(p.card).includes('已由用户取消')))
+  assert.ok(client.patches.some((p) => JSON.stringify(p.card).includes('Canceled by user')))
 
   const lateComp = await manager.handleBotComplete({ requestId: live.requestId!, answer: '不应覆写' })
   assert.equal(lateComp.ok, false)

@@ -1,5 +1,6 @@
 // Request state machine: Phase 1 durable acceptance, Phase 2 context & webhook dispatch,
 // Bot progress/complete/fail/notify callbacks, timeout sweeping, and reconnect delivery flush.
+import { tr } from '../i18n'
 import { randomUUID } from 'node:crypto'
 import type { CallbackOutcome, RelayCallbackResult } from '../bridge/callback-server'
 import { fingerprint, uploadAttachments, type Attachment, type NotifyInput } from './attachments'
@@ -45,7 +46,7 @@ import type { BotDispatcher } from './webhook'
 
 function senderContext(record: BridgeRequestRecord, body: string) {
   const name = displaySenderName(record.senderName).replace(/\s+/g, ' ')
-  return `发送人（${senderRoleLabel(record.senderRole)}）：${JSON.stringify(name)}\n${body}`
+  return tr('Sender ({0}): {1}\n{2}', '发送人（{0}）：{1}\n{2}', senderRoleLabel(record.senderRole), JSON.stringify(name), body)
 }
 
 const TIMEOUT_RETRY_MS = 30_000, PREPARING_TIMEOUT_RETRY_MS = 5_000, LAZY_BOT_INFO_WAIT_MS = 1_500
@@ -243,7 +244,7 @@ export class RequestEngine {
             await client.replyText({ messageId: msg.messageId, text: decision.replyText, replyInThread: false, uuid })
           }
           if (decision.action === 'pair_success') {
-            this.env.onNotify?.(`Feishu Bots (${bot.name}) 已完成 Owner 认主`, `已绑定 Owner: ${maskFeishuId(msg.senderOpenId) ?? 'Owner'}`)
+            this.env.onNotify?.(tr('Feishu Bots ({0}) paired', 'Feishu Bots ({0}) 已完成 Owner 认主', bot.name), tr('Owner: {0}', '已绑定 Owner: {0}', maskFeishuId(msg.senderOpenId) ?? 'Owner'))
           }
           return { handled: true, reason: decision.action === 'pair_success' ? 'pair_success' : decision.reason }
         })()
@@ -397,7 +398,7 @@ export class RequestEngine {
           this.env.emitSnapshot()
           return { handled: true, reason: 'dispatched', requestId }
         }
-        await this.transitionTerminalLocked(requestId, 'failed', () => ({ errorMessage: dispatchRes.error ?? 'Dispatch to Orca Bot failed' }))
+        await this.transitionTerminalLocked(requestId, 'failed', () => ({ errorMessage: dispatchRes.error ?? tr('Dispatch to Orca Bot failed', '派发到 Orca Bot 失败') }))
         return { handled: true, reason: 'dispatch_failed', requestId }
       })
     }
@@ -414,7 +415,7 @@ export class RequestEngine {
     await this.env.store.load()
     const result = await this.withRequestLock(input.requestId, async (): Promise<CallbackOutcome> => {
       const existing = this.env.store.getRequest(input.requestId)
-      if (!existing || existing.kind === 'notify') return { ok: false, code: 'not_found', message: `Unknown request_id: ${input.requestId}` }
+      if (!existing || existing.kind === 'notify') return { ok: false, code: 'not_found', message: tr('Unknown request_id: {0}', '请求 ID 无效：{0}', input.requestId) }
       if (existing.status === 'posted' || existing.outcome) return alreadySettledOutcome(existing)
 
       const auth = authorizeRecordDelivery(this.deliveryEnv(), existing)
@@ -464,7 +465,7 @@ export class RequestEngine {
       const relay: RelayCallbackResult = {
         ok: false,
         code: 'relay_skipped_late',
-        message: '请求已超时后迟到送达，不自动触发群聊接力。'
+        message: tr('Late reply delivered. Timed-out requests cannot trigger relay.', '请求已超时后迟到送达，不自动触发群聊接力。')
       }
       await this.env.store
         .updateRequest(input.requestId, (cur) => ({ ...cur, relayError: relay.message, updatedAt: this.env.now() }))
@@ -493,11 +494,11 @@ export class RequestEngine {
     const setup = await this.withRequestLock(input.sourceRequestId, async () => {
       const sourceRecord = this.env.store.getRequest(input.sourceRequestId)
       if (!sourceRecord || sourceRecord.kind === 'notify') {
-        return { ok: false as const, result: { ok: false, code: 'not_found', message: `Unknown request_id: ${input.sourceRequestId}` } }
+        return { ok: false as const, result: { ok: false, code: 'not_found', message: tr('Unknown request_id: {0}', '请求 ID 无效：{0}', input.sourceRequestId) } }
       }
       const sourceBot = this.env.store.getBot(sourceRecord.botId)
       if (!sourceBot) {
-        const result: RelayCallbackResult = { ok: false, code: 'relay_unauthorized', message: '来源机器人不存在，无法接力。' }
+        const result: RelayCallbackResult = { ok: false, code: 'relay_unauthorized', message: tr('Relay failed. Source bot missing.', '来源机器人不存在，无法接力。') }
         return { ok: false as const, result }
       }
       const sourceOwnerState = this.env.store.getOwnerState(sourceBot.id)
@@ -533,7 +534,7 @@ export class RequestEngine {
         rootId: sourceRecord.rootId ?? sourceRecord.messageId,
         messageId: anchorMessageId
       })
-      const handoffSummary = (input.handoffPrompt ?? '').trim() || '请基于上一位机器人的群聊回复继续接力处理。'
+      const handoffSummary = (input.handoffPrompt ?? '').trim() || tr('Continue from the previous bot’s group reply.', '请基于上一位机器人的群聊回复继续接力处理。')
       const relayRecord: BridgeRequestRecord = {
         requestId: `req_${randomUUID()}`,
         botId: targetBot.id,
@@ -571,7 +572,7 @@ export class RequestEngine {
         await this.env.store.saveRequest(relayRecord)
       } catch (err) {
         this.preparingRequestIds.delete(relayRecord.requestId)
-        const msg = `保存接力请求失败：${errText(err)}`
+        const msg = tr('Could not save relay request: {0}', '保存接力请求失败：{0}', errText(err))
         this.env.log(`group relay saveRequest failed for ${sourceRecord.requestId}: ${errText(err)}`)
         return { ok: false as const, result: { ok: false, code: 'relay_save_failed', message: msg } }
       }
@@ -659,7 +660,7 @@ export class RequestEngine {
     try {
       const targetClient = this.env.getClient(targetBot.id)
       if (!targetClient || targetClient.getStatus().state !== 'connected') {
-        const msg = `目标机器人（${targetBot.name}）已离线，无法向群内发送接力进度卡。`
+        const msg = tr('{0} is offline and cannot send a relay progress card.', '目标机器人（{0}）已离线，无法向群内发送接力进度卡。', targetBot.name)
         await this.abortRelayBeforeDispatch(sourceRecord.requestId, relayRecord.requestId, msg)
         return { ok: false, code: 'relay_target_offline', message: msg, ...meta }
       }
@@ -675,10 +676,10 @@ export class RequestEngine {
           this.env.log,
           deliveryGuard(this.deliveryEnv(), relayRecord, targetClient)
         )
-        if (!sentReply.messageId) throw new Error('Feishu returned no message_id')
+        if (!sentReply.messageId) throw new Error(tr('Feishu returned no message_id', '飞书未返回 message_id'))
       } catch (err) {
         const detail = errText(err)
-        const msg = `目标机器人（${targetBot.name}）无法向该群发送消息（可能未加入群聊或缺少权限）：${detail}`
+        const msg = tr('{0} cannot post to this group. Check membership and permissions: {1}', '目标机器人（{0}）无法向该群发送消息（可能未加入群聊或缺少权限）：{1}', targetBot.name, detail)
         this.env.log(`group relay initial card failed for ${relayRecord.requestId}: ${detail}`)
         await this.abortRelayBeforeDispatch(sourceRecord.requestId, relayRecord.requestId, msg)
         return { ok: false, code: 'relay_feishu_send_failed', message: msg, ...meta }
@@ -737,7 +738,7 @@ export class RequestEngine {
             this.env.emitSnapshot()
             return { alreadyDispatched: true as const }
           }
-          const errMsg = dispatchRes.error ?? `派发接力任务给 ${targetBot.name} 失败`
+          const errMsg = dispatchRes.error ?? tr('Could not dispatch relay to {0}', '派发接力任务给 {0} 失败', targetBot.name)
           await this.transitionTerminalLocked(relayRecord.requestId, 'failed', () => ({ errorMessage: errMsg }))
           return { alreadyDispatched: false as const, errMsg }
         })
@@ -803,7 +804,7 @@ export class RequestEngine {
   private completeWithAttachments(requestId: string, answer: string, attachments: Attachment[]): Promise<CallbackOutcome> {
     return this.withRequestLock(requestId, async (): Promise<CallbackOutcome> => {
       const record = this.env.store.getRequest(requestId)
-      if (!record || record.kind === 'notify') return { ok: false, code: 'not_found', message: 'Unknown request_id' }
+      if (!record || record.kind === 'notify') return { ok: false, code: 'not_found', message: tr('Unknown request_id', '请求 ID 无效') }
       const env = this.deliveryEnv()
       const signature = fingerprint([answer, attachments])
       // A failed delivery resumes with the stored resource keys, even after the local files are gone.
@@ -817,7 +818,7 @@ export class RequestEngine {
       const auth = authorizeRecordDelivery(env, record)
       if (!auth.ok) return { ok: false, code: 'forbidden', message: auth.message }
       const client = env.getClient(record.botId)
-      if (!client) return { ok: false, code: 'unavailable', message: '飞书未连接，请重连后重试。' }
+      if (!client) return { ok: false, code: 'unavailable', message: tr('Reconnect to Feishu and try again.', '飞书未连接，请重连后重试。') }
       const ownerDm = resolveEffectiveOwnerDm(record, auth.bot, auth.ownerState)
       const check = deliveryGuard(env, { ...record, ownerDm }, client)
       let media
@@ -832,7 +833,7 @@ export class RequestEngine {
         progressMessageId: (late && cur.status === 'posted') || (ownerDm && !cur.ownerDm) ? undefined : cur.progressMessageId,
         deliveryBlocked: undefined, deliveryError: undefined
       }))
-      if (!staged) return { ok: false, code: 'not_found', message: 'Unknown request_id' }
+      if (!staged) return { ok: false, code: 'not_found', message: tr('Unknown request_id', '请求 ID 无效') }
       this.clearTimer(requestId)
       this.lazyContexts.delete(requestId)
       const result = await deliverTerminalCard(env, staged)
@@ -848,7 +849,7 @@ export class RequestEngine {
     // Relay sources persist their full reply, which the next bot lazily fetches (see buildRelayHandoffPrompt).
     const context = this.lazyContexts.get(input.requestId) ?? (req?.relayToRequestId ? req.finalAnswer : undefined)
     if (!req || req.kind === 'notify' || !context) {
-      return { ok: false, code: 'not_found', error: 'context_not_found', message: `No lazy context found for request_id: ${input.requestId}` }
+      return { ok: false, code: 'not_found', error: 'context_not_found', message: tr('No lazy context found for request_id: {0}', '请求 {0} 没有可加载的上下文', input.requestId) }
     }
     const auth = authorizeRecordDelivery(this.deliveryEnv(), req)
     if (!auth.ok) return { ok: false, code: 'forbidden', error: 'forbidden', message: auth.message }
@@ -876,37 +877,37 @@ export class RequestEngine {
     const { bot, msg, decision, ownerState, client, conn, currentNow } = input
     const { defaultRoute, routes } = resolveBotRoutes(bot)
     const cmd: LocalCommandName = decision.command
-    let title = '指令'
+    let title = tr('Command', '指令')
     let markdown = ''
 
     if (cmd === 'status') {
-      title = '运行状态'
+      title = tr('Status', '运行状态')
       const stateLabel =
-        conn.state === 'connected' ? '在线' : conn.state === 'connecting' ? '连接中' : conn.state === 'error' ? '连接异常' : '离线'
+        conn.state === 'connected' ? tr('Online', '在线') : conn.state === 'connecting' ? tr('Connecting', '连接中') : conn.state === 'error' ? tr('Connection error', '连接异常') : tr('Offline', '离线')
       const uptime = conn.state === 'connected' && conn.since > 0 ? formatUptime(currentNow - conn.since) : '-'
-      const health = conn.botInfoStatus === 'ok' ? '健康' : conn.botInfoStatus === 'retrying' ? `重试中(${conn.botInfoRetryCount})` : conn.botInfoStatus
+      const health = conn.botInfoStatus === 'ok' ? tr('Healthy', '健康') : conn.botInfoStatus === 'retrying' ? tr('Retrying ({0})', '重试中({0})', conn.botInfoRetryCount) : conn.botInfoStatus
       const convActive = this.findActiveConversationRequests(bot.id, msg)
       const botActive = this.env.store.listAllRequests().filter((r) => r.botId === bot.id && r.kind !== 'notify' && !r.outcome && r.status !== 'posted')
-      const sessionMode = bot.sessionMode === 'new' ? 'new（每次新建会话）' : `${DEFAULT_SESSION_MODE}（热会话复用）`
+      const sessionMode = bot.sessionMode === 'new' ? tr('new (new session per request)', 'new（每次新建会话）') : tr('{0} (reuse session)', '{0}（热会话复用）', DEFAULT_SESSION_MODE)
       markdown = [
-        `- **连接状态**：${stateLabel}（在线时长 ${uptime} · 健康度：${health}）`,
-        `- **主路由**：\`${defaultRoute.name}\`（Webhook ${defaultRoute.webhookUrl ? '已配置' : '未配置'}）`,
-        `- **会话模式**：\`${sessionMode}\``,
-        `- **轻量快路由**：${bot.fastWebhookUrl?.trim() ? '已配置（纯转发摘要、短文本轻消息自动分流）' : '未配置'}`,
-        `- **活跃请求**：当前会话 **${convActive.length}** 条 · 本机器人共 **${botActive.length}** 条`
+        tr('- **Connection**: {0} (uptime {1} · health: {2})', '- **连接状态**：{0}（在线时长 {1} · 健康度：{2}）', stateLabel, uptime, health),
+        tr('- **Primary route**: `{0}` (webhook: {1})', '- **主路由**：`{0}`（Webhook {1}）', defaultRoute.name, defaultRoute.webhookUrl ? tr('Configured', '已配置') : tr('Unconfigured', '未配置')),
+        tr('- **Session mode**: `{0}`', '- **会话模式**：`{0}`', sessionMode),
+        tr('- **Fast route**: {0}', '- **轻量快路由**：{0}', bot.fastWebhookUrl?.trim() ? tr('Configured for forwarded summaries and brief messages', '已配置（纯转发摘要、短文本轻消息自动分流）') : tr('Unconfigured', '未配置')),
+        tr('- **Active requests**: **{0}** in this chat · **{1}** across this bot', '- **活跃请求**：当前会话 **{0}** 条 · 本机器人共 **{1}** 条', convActive.length, botActive.length)
       ].join('\n')
     } else if (cmd === 'bots') {
-      title = '可用路由列表'
+      title = tr('Routes', '可用路由列表')
       const lines = routes.map((r) =>
-        `- **\`/${r.name}\`**（${r.isDefault ? '默认主路由' : '次要路由'} · ${r.webhookUrl ? '已配置' : '未配置'}）`
+        `- **\`/${r.name}\`**（${r.isDefault ? tr('Primary route', '默认主路由') : tr('Secondary route', '次要路由')} · ${r.webhookUrl ? tr('Configured', '已配置') : tr('Unconfigured', '未配置')}）`
       )
       if (bot.fastWebhookUrl?.trim()) {
-        lines.push('- **轻量快模型路由**（`fastWebhookUrl` · 已配置，自动承接纯转发摘要与短文本轻消息）')
+        lines.push(tr('- **Fast route** (`fastWebhookUrl` handles forwarded summaries and brief messages)', '- **轻量快模型路由**（`fastWebhookUrl` · 已配置，自动承接纯转发摘要与短文本轻消息）'))
       }
-      lines.push('', '发送 `/<Bot名> <任务>` 可切换到对应路由（群内需 `@机器人` 或开启免 `@`）。')
+      lines.push('', tr('Send `/<BotName> <task>` to switch routes. In groups, mention the bot unless mentions are optional.', '发送 `/<Bot名> <任务>` 可切换到对应路由（群内需 `@机器人` 或开启免 `@`）。'))
       markdown = lines.join('\n')
     } else if (cmd === 'cancel') {
-      title = '取消请求'
+      title = tr('Cancel requests', '取消请求')
       const targets = this.findActiveConversationRequests(bot.id, msg)
       const cancelledIds: string[] = []
       for (const req of targets) {
@@ -917,7 +918,7 @@ export class RequestEngine {
           this.clearTimer(req.requestId)
           this.lazyContexts.delete(req.requestId)
           const staged = await this.env.store.updateRequest(req.requestId, (r) => ({
-            ...r, status: 'failed', outcome: 'failed', errorMessage: '已由用户取消', completedAt: at, updatedAt: at
+            ...r, status: 'failed', outcome: 'failed', errorMessage: tr('Canceled by user', '已由用户取消'), completedAt: at, updatedAt: at
           }))
           if (staged) await deliverTerminalCard(this.deliveryEnv(), staged)
           return true
@@ -926,18 +927,18 @@ export class RequestEngine {
       }
       if (cancelledIds.length > 0) this.env.emitSnapshot()
       markdown = cancelledIds.length > 0
-        ? `已取消当前会话的 **${cancelledIds.length}** 条进行中请求：\n${cancelledIds.map((id) => `- \`${id}\``).join('\n')}`
-        : '当前会话没有进行中的请求。'
+        ? tr('Active requests canceled in this chat: **{0}**\n{1}', '已取消当前会话的 **{0}** 条进行中请求：\n{1}', cancelledIds.length, cancelledIds.map((id) => `- \`${id}\``).join('\n'))
+        : tr('No active requests in this chat.', '当前会话没有进行中的请求。')
     } else {
-      title = '本地指令帮助'
+      title = tr('Local commands', '本地指令帮助')
       markdown = [
-        '以下指令在本地直接响应（**0 Token**，不唤醒 LLM）：',
-        '- `/status` — 查看连接状态、会话模式与当前活跃请求',
-        '- `/bots` — 列出主路由、次要 `/Bot名` 路由与轻量路由',
-        '- `/cancel` — 取消当前会话所有进行中的请求',
-        '- `/help` — 查看本帮助说明',
+        tr('These commands run locally and use **0 tokens**:', '以下指令在本地直接响应（**0 Token**，不唤醒 LLM）：'),
+        tr('- `/status` — Show connection, session mode and active requests', '- `/status` — 查看连接状态、会话模式与当前活跃请求'),
+        tr('- `/bots` — List primary, secondary and fast routes', '- `/bots` — 列出主路由、次要 `/Bot名` 路由与轻量路由'),
+        tr('- `/cancel` — Cancel all active requests in this chat', '- `/cancel` — 取消当前会话所有进行中的请求'),
+        tr('- `/help` — Show this help', '- `/help` — 查看本帮助说明'),
         '',
-        '路由切换：私聊发 `/<Bot名> <任务>`，白名单群内发 `@机器人 /<Bot名> <任务>`。'
+        tr('Switch routes with `/<BotName> <task>` in a DM or `@bot /<BotName> <task>` in an allowed group.', '路由切换：私聊发 `/<Bot名> <任务>`，白名单群内发 `@机器人 /<Bot名> <任务>`。')
       ].join('\n')
     }
 
@@ -973,7 +974,13 @@ export class RequestEngine {
       return false
     }
     const res = await this.transitionTerminal(requestId, 'timeout', (existing) => ({
-      errorMessage: `等待 ${existing.targetBot} 回调超过 ${this.env.getSettings().requestTimeoutSec} 秒（request_id: ${requestId}）。若 Bot 稍后回传结果，将以新消息送达。`
+      errorMessage: tr(
+        '{0} did not respond within {1} seconds (request_id: {2}). Late results will arrive as a new message.',
+        '等待 {0} 回调超过 {1} 秒（request_id: {2}）。若 Bot 稍后回传结果，将以新消息送达。',
+        existing.targetBot,
+        this.env.getSettings().requestTimeoutSec,
+        requestId
+      )
     }))
     return res.ok || res.code === 'delivery_failed'
   }
@@ -1016,7 +1023,7 @@ export class RequestEngine {
     detail: (existing: BridgeRequestRecord) => { finalAnswer?: string; errorMessage?: string }
   ): Promise<CallbackOutcome> {
     const existing = this.env.store.getRequest(requestId)
-    if (!existing || existing.kind === 'notify') return { ok: false, code: 'not_found', message: `Unknown request_id: ${requestId}` }
+    if (!existing || existing.kind === 'notify') return { ok: false, code: 'not_found', message: tr('Unknown request_id: {0}', '请求 ID 无效：{0}', requestId) }
     if (existing.outcome === 'timeout' && outcome !== 'timeout' && !existing.deliveredLate) {
       return deliverLateResult(this.deliveryEnv(), this.lateDeliveries, existing, outcome, detail(existing))
     }
@@ -1027,11 +1034,11 @@ export class RequestEngine {
       ...cur, status: outcome, outcome, finalAnswer: finalAnswer ?? cur.finalAnswer,
       errorMessage: errorMessage ?? cur.errorMessage, completedAt, updatedAt: completedAt
     }))
-    if (!staged) return { ok: false, code: 'not_found', message: `Unknown request_id: ${requestId}` }
+    if (!staged) return { ok: false, code: 'not_found', message: tr('Unknown request_id: {0}', '请求 ID 无效：{0}', requestId) }
     this.clearTimer(requestId)
     this.lazyContexts.delete(requestId)
     if (outcome === 'timeout' || outcome === 'failed') {
-      this.env.onNotify?.(`Feishu Bots 请求${outcome === 'timeout' ? '超时' : '失败'}`, `${staged.requestId}: ${staged.errorMessage ?? ''}`.slice(0, 140))
+      this.env.onNotify?.(tr('Feishu Bots request: {0}', 'Feishu Bots 请求{0}', outcome === 'timeout' ? tr('Timed out', '超时') : tr('Failed', '失败')), `${staged.requestId}: ${staged.errorMessage ?? ''}`.slice(0, 140))
     }
     const result = await deliverTerminalCard(this.deliveryEnv(), staged)
     this.env.onRequestSettled?.(requestId)

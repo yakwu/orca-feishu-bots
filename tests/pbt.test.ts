@@ -1437,7 +1437,7 @@ describe('PBT Suite (P1–P11): 15 Historical Bugs + 10 Audit Counterexamples', 
             const afterSentToDm = r.client.sentCards.filter((s) => s.target.receiveId === 'oc_dm_p10').length
             assert.equal(afterSentToDm, beforeSentToDm + 1)
             const lastCard = r.client.sentCards[r.client.sentCards.length - 1].card
-            assert.ok(JSON.stringify(lastCard).includes('回到来源群聊'))
+            assert.ok(JSON.stringify(lastCard).includes('/client/chat/open?openChatId=oc_grp_p10'))
           }
         }
       },

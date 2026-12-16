@@ -2,7 +2,8 @@ import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, assert, describe, test } from 'orca/testing'
+import { afterEach, assert, beforeEach, describe, test } from 'orca/testing'
+import { setLanguage } from '../i18n'
 import {
   botDirFromLogPath,
   extractFeishuToolReply,
@@ -110,6 +111,9 @@ function createOrchestrationDb(dbPath: string) {
   `)
   return db
 }
+
+beforeEach(() => setLanguage('zh-CN'))
+afterEach(() => setLanguage('en'))
 
 describe('UsageTracker native log parsers', () => {
   test('parses Claude JSONL with streaming message.id deduplication, turn slicing, and subagents/', async () => {

@@ -1,3 +1,4 @@
+import { tr } from '../i18n'
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, open, realpath } from 'node:fs/promises'
@@ -17,15 +18,15 @@ const MAX_COUNT = 5
 export function parseAttachments(raw: unknown): Attachment[] {
   // Some gateways serialize array arguments as a JSON string.
   if (typeof raw === 'string') {
-    try { raw = JSON.parse(raw) } catch { throw new Error('attachments 需要 JSON 数组。') }
+    try { raw = JSON.parse(raw) } catch { throw new Error(tr('attachments must be a JSON array.', 'attachments 需要 JSON 数组。')) }
   }
-  if (!Array.isArray(raw) || !raw.length || raw.length > MAX_COUNT) throw new Error('每次可发送 1 至 5 个附件。')
+  if (!Array.isArray(raw) || !raw.length || raw.length > MAX_COUNT) throw new Error(tr('Send 1 to 5 attachments at a time.', '每次可发送 1 至 5 个附件。'))
   return raw.map((value) => {
     const match = typeof value === 'string' && /^(image|file|inline):(.+)$/u.exec(value)
-    if (!match) throw new Error('附件格式为 image:文件名、file:文件名或 inline:文件名。')
+    if (!match) throw new Error(tr('Use image:filename, file:filename or inline:filename.', '附件格式为 image:文件名、file:文件名或 inline:文件名。'))
     const name = match[2]
     if (name.startsWith('.') || name !== name.trim() || /[\/\\:\x00-\x1f\x7f]/u.test(name) || Buffer.from(name).length > 255) {
-      throw new Error('仅允许当前请求或会话发件目录中的非隐藏文件名。')
+      throw new Error(tr('Use a visible file name in the outbox for this request or conversation.', '仅允许当前请求或会话发件目录中的非隐藏文件名。'))
     }
     return { type: match[1] as Attachment['type'], name }
   })
@@ -35,30 +36,30 @@ export function parseAttachments(raw: unknown): Attachment[] {
 async function readAttachment(root: string, item: Attachment, remaining: number): Promise<Uint8Array<ArrayBuffer>> {
   const path = join(root, item.name)
   if (await realpath(root) !== root || !item.name || item.name.startsWith('.') || /[\/\\:]/u.test(item.name)) {
-    throw new Error('附件路径无效。')
+    throw new Error(tr('Invalid attachment path.', '附件路径无效。'))
   }
   const entry = await lstat(path)
-  if (!entry.isFile() || entry.nlink !== 1 || await realpath(root) !== root) throw new Error('需要普通文件。')
+  if (!entry.isFile() || entry.nlink !== 1 || await realpath(root) !== root) throw new Error(tr('Select a regular file.', '需要普通文件。'))
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const stat = await handle.stat()
     const current = await lstat(path)
     if (!stat.isFile() || stat.nlink !== 1 || stat.dev !== entry.dev || stat.ino !== entry.ino ||
         current.dev !== stat.dev || current.ino !== stat.ino ||
-        await realpath(path) !== path || await realpath(root) !== root) throw new Error('附件路径已变化。')
+        await realpath(path) !== path || await realpath(root) !== root) throw new Error(tr('The attachment path changed.', '附件路径已变化。'))
     const limit = item.type === 'file' ? 30 : 10
     if (!stat.size || stat.size > limit * MiB || stat.size > remaining) {
-      throw new Error('附件不能为空，图片上限 10 MiB，文件及整批上限 30 MiB。')
+      throw new Error(tr('Attachments must be nonempty. Images are limited to 10 MiB, files and batches to 30 MiB.', '附件不能为空，图片上限 10 MiB，文件及整批上限 30 MiB。'))
     }
     const data = new Uint8Array(stat.size)
     let offset = 0
     while (offset < data.length) {
       const { bytesRead } = await handle.read(data, offset, data.length - offset, offset)
-      if (!bytesRead) throw new Error('附件读取中断。')
+      if (!bytesRead) throw new Error(tr('Attachment read interrupted.', '附件读取中断。'))
       offset += bytesRead
     }
     const after = await handle.stat()
-    if (after.nlink !== 1 || after.size !== stat.size || after.mtimeMs !== stat.mtimeMs) throw new Error('附件已变化。')
+    if (after.nlink !== 1 || after.size !== stat.size || after.mtimeMs !== stat.mtimeMs) throw new Error(tr('The attachment changed.', '附件已变化。'))
     return data
   } finally { await handle.close() }
 }
@@ -68,9 +69,9 @@ export const fingerprint = (parts: unknown[]) => createHash('sha256').update(JSO
 export async function uploadAttachments(
   client: FeishuClient, attachments: Attachment[], signature: string, check: () => void, scope: string, base = OUTBOX
 ): Promise<Media> {
-  if (!client.uploadMedia || !client.sendMedia) throw new Error('当前连接不支持附件。')
+  if (!client.uploadMedia || !client.sendMedia) throw new Error(tr('This connection does not support attachments.', '当前连接不支持附件。'))
   // The authenticated record chooses the namespace. Never accept a directory from the attachment argument.
-  if (!/^(req|conv)_[a-zA-Z0-9_-]+$/.test(scope)) throw new Error('附件目录标识无效。')
+  if (!/^(req|conv)_[a-zA-Z0-9_-]+$/.test(scope)) throw new Error(tr('Invalid outbox ID.', '附件目录标识无效。'))
   const root = join(base, scope)
   let remaining = 30 * MiB
   const files = []
@@ -81,8 +82,8 @@ export async function uploadAttachments(
       remaining -= data.length
       files.push({ ...item, data })
     } catch (err) {
-      const reason = err instanceof Error && !('code' in err) ? err.message : '请检查发件目录、文件名和读取权限。'
-      throw new Error(`附件 ${files.length + 1} 读取失败。${reason}`)
+      const reason = err instanceof Error && !('code' in err) ? err.message : tr('Check the outbox, file name and read permissions.', '请检查发件目录、文件名和读取权限。')
+      throw new Error(tr('Could not read attachment {0}. {1}', '附件 {0} 读取失败。{1}', files.length + 1, reason))
     }
   }
   const items: Media['items'] = []
@@ -92,7 +93,7 @@ export async function uploadAttachments(
       const key = await client.uploadMedia(type === 'inline' ? 'image' : type, name, data, check)
       items.push({ type, key })
     } catch (err) {
-      throw new Error(`附件 ${items.length + 1} 上传失败，尚未发送消息。${errText(err)}`)
+      throw new Error(tr('Upload failed for attachment {0}. No messages sent. {1}', '附件 {0} 上传失败，尚未发送消息。{1}', items.length + 1, errText(err)))
     }
   }
   return { fingerprint: signature, items, sent: 0 }
@@ -115,7 +116,7 @@ export async function sendNativeAttachments(
       media = { ...media, sent: index + 1, lastId: reply.messageId }
       await save(media)
     } catch (err) {
-      throw new Error(`原生附件已确认 ${media.sent}/${native.length}，请用相同参数重试。${errText(err)}`)
+      throw new Error(tr('Confirmed {0}/{1} native attachments. Retry with the same arguments. {2}', '原生附件已确认 {0}/{1}，请用相同参数重试。{2}', media.sent, native.length, errText(err)))
     }
   }
   check()

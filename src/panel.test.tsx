@@ -23,7 +23,7 @@ function makeSnapshot(overrides: Partial<BridgeSnapshot> = {}): BridgeSnapshot {
     bots: [],
     localOrcaBots: [],
     knownWebhookBots: {},
-    settings: { callbackPort: 0, requestTimeoutSec: 600, autoConnect: true, enableUsageAttribution: true },
+    settings: { language: 'zh-CN', callbackPort: 0, requestTimeoutSec: 600, autoConnect: true, enableUsageAttribution: true },
     registration: { state: 'idle' },
     setup: {
       pluginDir: '/Users/demo/orca-feishu-bots',
@@ -132,6 +132,21 @@ afterEach(async () => {
 })
 
 describe('Feishu Bots declarative panel (MECE 2-Tab + iOS Push/Pop IA)', () => {
+  test('defaults old settings to English and switches languages without remounting', async () => {
+    const snap = makeSnapshot()
+    delete snap.settings.language
+    const host = mockHost({ requests: {
+      ...createMockDraftHandlers().requests,
+      'bridge.getSnapshot': () => snap
+    } })
+    panel = await mount(panelModule, { host })
+    assert.ok(panel.find({ role: 'button', text: 'Manual setup' }))
+    await panel.post('bridge.snapshot', makeSnapshot())
+    assert.ok(panel.find({ role: 'button', text: '手动接入' }))
+    await panel.post('bridge.snapshot', snap)
+    assert.ok(panel.find({ role: 'button', text: 'Quick setup' }))
+  })
+
   test('renders empty state, creates a bot via manual add form, and lands on detail view', async () => {
     let snap = makeSnapshot()
     let createdPayload: CreateBotInput | undefined
@@ -1173,7 +1188,7 @@ describe('Feishu Bots declarative panel (MECE 2-Tab + iOS Push/Pop IA)', () => {
   test('shows clean disabled state in Activity/Usage views and toggles enableUsageAttribution in Tools subpage', async () => {
     let snap = makeSnapshot({
       bots: [SAMPLE_BOT],
-      settings: { callbackPort: 0, requestTimeoutSec: 600, autoConnect: true, enableUsageAttribution: false },
+      settings: { language: 'zh-CN', callbackPort: 0, requestTimeoutSec: 600, autoConnect: true, enableUsageAttribution: false },
       stats: { ...makeSnapshot().stats, connectedBots: 1, totalBots: 1 }
     })
     const emptyReport: UsageReportResult = {
@@ -1290,7 +1305,7 @@ describe('Feishu Bots declarative panel (MECE 2-Tab + iOS Push/Pop IA)', () => {
     }
     let snap = makeSnapshot({
       bots: [SAMPLE_BOT],
-      settings: { callbackPort: 0, requestTimeoutSec: 600, autoConnect: true, enableUsageAttribution: true, enableGroupRelay: true, groupRelayMaxRounds: 3 },
+      settings: { language: 'zh-CN', callbackPort: 0, requestTimeoutSec: 600, autoConnect: true, enableUsageAttribution: true, enableGroupRelay: true, groupRelayMaxRounds: 3 },
       recentRequests: [relayReq],
       stats: { ...makeSnapshot().stats, connectedBots: 1, totalBots: 1, retainedRequests: 1 }
     })

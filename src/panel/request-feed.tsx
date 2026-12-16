@@ -1,4 +1,5 @@
 // Activity Tab (`动态`): segmented switcher (`请求流` | `用量统计`) + multi-dimension filtered RequestFeed.
+import { tr } from '../i18n'
 import { Badge, Box, Button, Collapsible, EmptyState, Input, KeyValue, read, RelativeTime, Row, Select, Spinner, Stack, Text, type KeyValueItem, type Tone } from 'orca'
 import { formatCostUsd, formatTokenCount } from '../core/pricing'
 import type {
@@ -27,53 +28,53 @@ import { UsageView } from './usage-view'
 import { senderRoleLabel } from '../types'
 
 const SCENE_OPTIONS: readonly { value: RequestSceneFilter; label: string }[] = [
-  { value: 'all', label: '全部场景' },
-  { value: 'p2p', label: '私聊' },
-  { value: 'group', label: '群聊' },
-  { value: 'group-owner-dm', label: '群聊→私聊' },
-  { value: 'notify', label: '主动推送' }
+  { value: 'all', get label() { return tr('All chats', '全部场景') } },
+  { value: 'p2p', get label() { return tr('Direct message', '私聊') } },
+  { value: 'group', get label() { return tr('Group', '群聊') } },
+  { value: 'group-owner-dm', get label() { return tr('Group → DM', '群聊→私聊') } },
+  { value: 'notify', get label() { return tr('Notification', '主动推送') } }
 ]
 
 const STATUS_OPTIONS: readonly { value: RequestStatusFilter; label: string }[] = [
-  { value: 'all', label: '全部状态' },
-  { value: 'in_flight', label: '处理中' },
-  { value: 'completed', label: '完成' },
-  { value: 'failed_or_timeout', label: '失败或超时' },
-  { value: 'timeout', label: '超时' },
-  { value: 'failed', label: '失败' },
-  { value: 'notify', label: '主动推送' }
+  { value: 'all', get label() { return tr('All statuses', '全部状态') } },
+  { value: 'in_flight', get label() { return tr('In progress', '处理中') } },
+  { value: 'completed', get label() { return tr('Completed', '完成') } },
+  { value: 'failed_or_timeout', get label() { return tr('Failed or timed out', '失败或超时') } },
+  { value: 'timeout', get label() { return tr('Timed out', '超时') } },
+  { value: 'failed', get label() { return tr('Failed', '失败') } },
+  { value: 'notify', get label() { return tr('Notification', '主动推送') } }
 ]
 
 const TIME_OPTIONS: readonly { value: TimeRangePreset; label: string }[] = [
-  { value: 'all', label: '全部时间' },
-  { value: 'today', label: '今日' },
-  { value: '7d', label: '近 7 天' },
-  { value: '30d', label: '近 30 天' }
+  { value: 'all', get label() { return tr('All time', '全部时间') } },
+  { value: 'today', get label() { return tr('Today', '今日') } },
+  { value: '7d', get label() { return tr('Last 7 days', '近 7 天') } },
+  { value: '30d', get label() { return tr('Last 30 days', '近 30 天') } }
 ]
 
 const NODE_ROLE_LABELS: Readonly<Record<UsageNodeRole, string>> = {
-  primary: '主 Bot',
-  subagent: '子 Agent',
+  get primary() { return tr('Primary bot', '主 Bot') },
+  get subagent() { return tr('Subagent', '子 Agent') },
   worker: 'Worker',
-  handoff: '转交 Bot',
-  question: '询问 Bot'
+  get handoff() { return tr('Handoff bot', '转交 Bot') },
+  get question() { return tr('Consulted bot', '询问 Bot') }
 }
 
 export function requestBadge(req: RequestSummary): { label: string; tone: Tone } {
-  if (req.kind === 'notify') return req.outcome === 'failed' ? { label: '推送失败', tone: 'danger' } : { label: '主动推送', tone: 'accent' }
-  if (req.status === 'received' || req.status === 'dispatched') return { label: '处理中', tone: 'accent' }
-  if (req.outcome === 'completed') return { label: req.deliveredLate ? '迟到完成' : '完成', tone: 'success' }
-  return req.outcome === 'timeout' ? { label: '超时', tone: 'warning' } : { label: '失败', tone: 'danger' }
+  if (req.kind === 'notify') return req.outcome === 'failed' ? { label: tr('Notification failed', '推送失败'), tone: 'danger' } : { label: tr('Notification', '主动推送'), tone: 'accent' }
+  if (req.status === 'received' || req.status === 'dispatched') return { label: tr('In progress', '处理中'), tone: 'accent' }
+  if (req.outcome === 'completed') return { label: req.deliveredLate ? tr('Completed late', '迟到完成') : tr('Completed', '完成'), tone: 'success' }
+  return req.outcome === 'timeout' ? { label: tr('Timed out', '超时'), tone: 'warning' } : { label: tr('Failed', '失败'), tone: 'danger' }
 }
 
 export function sceneLabel(req: RequestSummary): string {
-  if (req.chatType === 'p2p') return '私聊'
-  if (req.repliedToOwnerDm) return '群聊→私聊'
+  if (req.chatType === 'p2p') return tr('Direct message', '私聊')
+  if (req.repliedToOwnerDm) return tr('Group → DM', '群聊→私聊')
   if (req.relayDepth && req.relayDepth > 0) {
     const cap = req.relayMaxRounds ? `${req.relayDepth}/${req.relayMaxRounds}` : String(req.relayDepth)
-    return `群聊 · 接力 ${cap}`
+    return tr('Group · Relay {0}', '群聊 · 接力 {0}', cap)
   }
-  return '群聊'
+  return tr('Group', '群聊')
 }
 
 const NBSP3 = '\u00a0\u00a0\u00a0'
@@ -119,18 +120,18 @@ export function relayTotalsByRoot(items: readonly RequestSummary[]): Map<string,
 }
 
 export const formatRelayTotals = (t: RelayTotals): string =>
-  `${t.hops} 跳合计 ${formatTokenCount(t.tokens)} · ${formatCostUsd(t.costUsd === 0 && t.hasUnpriced ? null : t.costUsd, t.hasUnpriced)}`
+  tr('{0} hops · {1} total · {2}', '{0} 跳合计 {1} · {2}', t.hops, formatTokenCount(t.tokens), formatCostUsd(t.costUsd === 0 && t.hasUnpriced ? null : t.costUsd, t.hasUnpriced))
 
 function relayTraceText(req: RequestSummary, totals?: RelayTotals): string | null {
   const parts: string[] = []
   if (req.relayDepth && req.relayDepth > 0 && req.relayChain?.length) {
-    parts.push(`接力链路：${req.relayChain.join(' → ')}`)
+    parts.push(tr('Relay chain: {0}', '接力链路：{0}', req.relayChain.join(' → ')))
   } else if (req.relayToBotName) {
-    parts.push(`已转交 → ${req.relayToBotName}`)
+    parts.push(tr('Handed off → {0}', '已转交 → {0}', req.relayToBotName))
   }
   if (totals) parts.push(formatRelayTotals(totals))
   else if (req.rootRequestId && (req.relayDepth || req.relayToRequestId)) {
-    parts.push(`根请求 ${req.rootRequestId.slice(0, 12)}`)
+    parts.push(tr('Root request {0}', '根请求 {0}', req.rootRequestId.slice(0, 12)))
   }
   return parts.length > 0 ? parts.join(' · ') : null
 }
@@ -145,34 +146,55 @@ export function RequestUsageDetails(props: { req: RequestSummary }) {
 
   const summaryItems: KeyValueItem[] = [
     {
-      label: '主 Bot',
-      value: `${formatTokenCount(usage.primary.total)}（入 ${formatTokenCount(usage.primary.input)} / 出 ${formatTokenCount(usage.primary.output)} / 缓读 ${formatTokenCount(usage.primary.cacheRead)} / 缓写 ${formatTokenCount(usage.primary.cacheWrite)}）`
+      label: tr('Primary bot', '主 Bot'),
+      value: tr(
+        '{0} (in {1} / out {2} / cache read {3} / write {4})',
+        '{0}（入 {1} / 出 {2} / 缓读 {3} / 缓写 {4}）',
+        formatTokenCount(usage.primary.total),
+        formatTokenCount(usage.primary.input),
+        formatTokenCount(usage.primary.output),
+        formatTokenCount(usage.primary.cacheRead),
+        formatTokenCount(usage.primary.cacheWrite)
+      )
     },
     ...(usage.downstream.total > 0
       ? [
           {
-            label: '下游链路',
-            value: `${formatTokenCount(usage.downstream.total)}（入 ${formatTokenCount(usage.downstream.input)} / 出 ${formatTokenCount(usage.downstream.output)} / 缓读 ${formatTokenCount(usage.downstream.cacheRead)} / 缓写 ${formatTokenCount(usage.downstream.cacheWrite)}）`
+            label: tr('Downstream', '下游链路'),
+            value: tr(
+              '{0} (in {1} / out {2} / cache read {3} / write {4})',
+              '{0}（入 {1} / 出 {2} / 缓读 {3} / 缓写 {4}）',
+              formatTokenCount(usage.downstream.total),
+              formatTokenCount(usage.downstream.input),
+              formatTokenCount(usage.downstream.output),
+              formatTokenCount(usage.downstream.cacheRead),
+              formatTokenCount(usage.downstream.cacheWrite)
+            )
           }
         ]
       : []),
     ...usage.byModel.map((m) => ({
       label: m.model,
       value: `${formatTokenCount(m.tokens.total)} tok · ${
-        m.pricingStatus === 'priced' ? formatCostUsd(m.costUsd) : '未定价模型'
+        m.pricingStatus === 'priced' ? formatCostUsd(m.costUsd) : tr('Unpriced model', '未定价模型')
       }`
     }))
   ]
 
   const hasCallChain = (usage.nodes?.length ?? 0) > 1
-  const title = `用量拆解 · ${formatTokenCount(usage.total.total)} tok${
-    usage.downstream.total > 0 ? `（含下游 ${formatTokenCount(usage.downstream.total)}）` : ''
-  }${hasCallChain ? ` · ${usage.nodes!.length - 1} 下游节点` : ''} · ${formatCostUsd(usage.costUsd, Boolean(usage.hasUnpricedModels))}`
+  const title = tr(
+    'Usage · {0} tok{1}{2} · {3}',
+    '用量拆解 · {0} tok{1}{2} · {3}',
+    formatTokenCount(usage.total.total),
+    usage.downstream.total > 0 ? tr(' (includes {0} downstream)', '（含下游 {0}）', formatTokenCount(usage.downstream.total)) : '',
+    hasCallChain ? tr(' · Downstream nodes: {0}', ' · {0} 下游节点', usage.nodes!.length - 1) : '',
+    formatCostUsd(usage.costUsd, Boolean(usage.hasUnpricedModels))
+  )
 
   return (
     <Collapsible title={title} defaultOpen={hasCallChain}>
       <Stack gap="xs">
-        <KeyValue label="请求用量明细" items={summaryItems} />
+        <KeyValue label={tr('Request usage', '请求用量明细')} items={summaryItems} />
         {usage.nodes && usage.nodes.length > 0 ? (
           <Stack gap="none">
             {usage.nodes.map((node, idx) => (
@@ -182,9 +204,9 @@ export function RequestUsageDetails(props: { req: RequestSummary }) {
                 </Text>
                 <Text size="xs" muted>
                   {node.isRemote
-                    ? '远端未计入'
+                    ? tr('Remote usage excluded', '远端未计入')
                     : node.unattributed
-                      ? '无本地日志'
+                      ? tr('No local logs', '无本地日志')
                       : `${formatTokenCount(node.tokens.total)} · ${formatCostUsd(node.costUsd, node.pricingStatus === 'unpriced')}`}
                 </Text>
               </Row>
@@ -193,11 +215,11 @@ export function RequestUsageDetails(props: { req: RequestSummary }) {
         ) : null}
         {(usage.unattributedCount ?? 0) > 0 ? (
           <Text size="xs" tone="warning">
-            {`含 ${usage.unattributedCount} 个远端或无本地日志子节点未计入${usage.remoteNodes ? `（其中远端 ${usage.remoteNodes} 个）` : ''}。`}
+            {tr('Excluded nodes with remote or missing logs: {0}{1}.', '含 {0} 个远端或无本地日志子节点未计入{1}。', usage.unattributedCount, usage.remoteNodes ? tr(' (remote: {0})', '（其中远端 {0} 个）', usage.remoteNodes) : '')}
           </Text>
         ) : null}
         {usage.hasUnpricedModels ? (
-          <Text size="xs" muted>含未公开官方定价模型，参考价仅统计已定价模型。</Text>
+          <Text size="xs" muted>{tr('Estimates exclude models without public pricing.', '含未公开官方定价模型，参考价仅统计已定价模型。')}</Text>
         ) : null}
       </Stack>
     </Collapsible>
@@ -236,7 +258,7 @@ export function RequestFeed(props: { snapshot: BridgeSnapshot }) {
     filter.keyword.trim().length > 0
 
   const botOptions = [
-    { value: 'all', label: '全部机器人' },
+    { value: 'all', label: tr('All bots', '全部机器人') },
     ...props.snapshot.bots.map((b) => ({ value: b.id, label: b.name }))
   ]
 
@@ -247,7 +269,7 @@ export function RequestFeed(props: { snapshot: BridgeSnapshot }) {
     ].filter(Boolean))
   ).sort()
   const targetBotOptions = [
-    { value: 'all', label: '全部目标 Bot' },
+    { value: 'all', label: tr('All targets', '全部目标 Bot') },
     ...targetBotNames.map((n) => ({ value: n, label: n }))
   ]
 
@@ -256,7 +278,7 @@ export function RequestFeed(props: { snapshot: BridgeSnapshot }) {
       <Stack gap="xs">
         <Row gap="xs" wrap>
           <Select
-            label="飞书机器人"
+            label={tr('Feishu bot', '飞书机器人')}
             labelHidden
             value={filter.botId}
             options={botOptions}
@@ -264,7 +286,7 @@ export function RequestFeed(props: { snapshot: BridgeSnapshot }) {
           />
           {targetBotOptions.length > 2 ? (
             <Select
-              label="目标 Orca Bot"
+              label={tr('Target Orca Bot', '目标 Orca Bot')}
               labelHidden
               value={filter.targetBot}
               options={targetBotOptions}
@@ -272,21 +294,21 @@ export function RequestFeed(props: { snapshot: BridgeSnapshot }) {
             />
           ) : null}
           <Select
-            label="会话场景"
+            label={tr('Chat type', '会话场景')}
             labelHidden
             value={filter.scene}
             options={SCENE_OPTIONS}
             onChange={(v) => updateRequestFilter({ scene: v as RequestSceneFilter })}
           />
           <Select
-            label="请求状态"
+            label={tr('Request status', '请求状态')}
             labelHidden
             value={filter.status}
             options={STATUS_OPTIONS}
             onChange={(v) => updateRequestFilter({ status: v as RequestStatusFilter })}
           />
           <Select
-            label="时间范围"
+            label={tr('Date range', '时间范围')}
             labelHidden
             value={filter.timeRange}
             options={TIME_OPTIONS}
@@ -296,19 +318,19 @@ export function RequestFeed(props: { snapshot: BridgeSnapshot }) {
 
         <Row gap="xs" align="center">
           <Input
-            label="搜索请求"
+            label={tr('Search requests', '搜索请求')}
             labelHidden
             type="search"
             value={filter.keyword}
-            placeholder="搜索摘要、群 ID、发送人"
+            placeholder={tr('Summary, group ID or sender', '搜索摘要、群 ID、发送人')}
             onChange={(v) => updateRequestFilter({ keyword: v })}
           />
           {hasActiveFilter ? (
-            <Button size="xs" variant="ghost" onPress={resetRequestFilter}>重置</Button>
+            <Button size="xs" variant="ghost" onPress={resetRequestFilter}>{tr('Reset', '重置')}</Button>
           ) : null}
           {usageEnabled ? (
             <Button size="xs" variant="outline" icon="refresh" disabled={refreshing} onPress={refreshUsageAttribution}>
-              {refreshing ? '补算中…' : '补算'}
+              {refreshing ? tr('Recalculating…', '补算中…') : tr('Recalculate', '补算')}
             </Button>
           ) : null}
         </Row>
@@ -316,18 +338,18 @@ export function RequestFeed(props: { snapshot: BridgeSnapshot }) {
 
       <Box paddingX="sm" paddingY="xs" border radius="md" background="muted">
         <Row justify="between" align="center" gap="xs" wrap>
-          <Text size="xs" weight="medium">{`共 ${summary.count} 条`}</Text>
+          <Text size="xs" weight="medium">{tr('Total: {0}', '共 {0} 条', summary.count)}</Text>
           {!usageEnabled && summary.totalTokens === 0 ? (
-            <Text size="xs" muted>用量归因已关闭</Text>
+            <Text size="xs" muted>{tr('Usage attribution off', '用量归因已关闭')}</Text>
           ) : (
             <Row gap="sm" align="center" wrap>
               <Text size="xs" muted>
                 {summary.downstreamTokens > 0
-                  ? `Token ${formatTokenCount(summary.totalTokens)}（主 ${formatTokenCount(summary.primaryTokens)} / 下游 ${formatTokenCount(summary.downstreamTokens)}）`
+                  ? tr('Tokens: {0} (primary {1} / downstream {2})', 'Token {0}（主 {1} / 下游 {2}）', formatTokenCount(summary.totalTokens), formatTokenCount(summary.primaryTokens), formatTokenCount(summary.downstreamTokens))
                   : `Token ${formatTokenCount(summary.totalTokens)}`}
               </Text>
               <Text size="xs" weight="semibold" tone={summary.hasUnpricedModels ? 'warning' : 'accent'}>
-                {`估算 ${formatCostUsd(summary.costUsd === 0 && summary.hasUnpricedModels ? null : summary.costUsd, summary.hasUnpricedModels)}`}
+                {tr('Estimated {0}', '估算 {0}', formatCostUsd(summary.costUsd === 0 && summary.hasUnpricedModels ? null : summary.costUsd, summary.hasUnpricedModels))}
               </Text>
             </Row>
           )}
@@ -336,11 +358,11 @@ export function RequestFeed(props: { snapshot: BridgeSnapshot }) {
 
       {loading && items.length === 0 ? (
         <Stack gap="sm" align="center">
-          <Spinner label="正在加载请求流" />
+          <Spinner label={tr('Loading requests', '正在加载请求流')} />
         </Stack>
       ) : items.length === 0 ? (
-        <EmptyState title={hasActiveFilter ? '未匹配到符合条件的请求' : '暂无请求记录'} icon="activity">
-          {hasActiveFilter ? <Button size="xs" variant="outline" onPress={resetRequestFilter}>重置筛选</Button> : null}
+        <EmptyState title={hasActiveFilter ? tr('No matching requests', '未匹配到符合条件的请求') : tr('No requests yet', '暂无请求记录')} icon="activity">
+          {hasActiveFilter ? <Button size="xs" variant="outline" onPress={resetRequestFilter}>{tr('Reset filters', '重置筛选')}</Button> : null}
         </EmptyState>
       ) : (
         <Stack gap="xs">
@@ -366,7 +388,7 @@ export function RequestFeed(props: { snapshot: BridgeSnapshot }) {
                         </Text>
                       ) : null}
                       <Text size="xs" muted><RelativeTime at={req.createdAt} format="short" /></Text>
-                      <Button size="xs" variant="ghost" icon="file-text" onPress={() => openConversation(req)}>会话</Button>
+                      <Button size="xs" variant="ghost" icon="file-text" onPress={() => openConversation(req)}>{tr('Conversation', '会话')}</Button>
                     </Row>
                   </Row>
                   {req.promptSummary ? <Text size="xs" truncate>{req.promptSummary}</Text> : null}
@@ -374,7 +396,7 @@ export function RequestFeed(props: { snapshot: BridgeSnapshot }) {
                     const trace = relayTraceText(req, relayTotals.get(req.rootRequestId ?? req.requestId))
                     return trace ? <Text size="xs" muted truncate>{trace}</Text> : null
                   })()}
-                  {req.relayError ? <Text size="xs" tone="warning" truncate>{`转交未触发：${req.relayError}`}</Text> : null}
+                  {req.relayError ? <Text size="xs" tone="warning" truncate>{tr('Handoff skipped: {0}', '转交未触发：{0}', req.relayError)}</Text> : null}
                   {req.errorMessage ? (
                     <Text size="xs" tone="danger" truncate>{req.errorMessage}</Text>
                   ) : req.deliveryError ? (
@@ -391,7 +413,7 @@ export function RequestFeed(props: { snapshot: BridgeSnapshot }) {
           {queryRes?.hasMore ? (
             <Row justify="center">
               <Button size="xs" variant="outline" disabled={loading} onPress={() => queryRequestsPage({ append: true })}>
-                {loading ? '加载中…' : `加载更多（剩余 ${queryRes.total - items.length} 条）`}
+                {loading ? tr('Loading…', '加载中…') : tr('Load more ({0} left)', '加载更多（剩余 {0} 条）', queryRes.total - items.length)}
               </Button>
             </Row>
           ) : null}
@@ -413,7 +435,7 @@ export function ActivityView(props: { snapshot: BridgeSnapshot }) {
           icon="activity"
           onPress={() => setActivitySubView('feed')}
         >
-          请求流
+          {tr('Requests', '请求流')}
         </Button>
         <Button
           size="xs"
@@ -422,7 +444,7 @@ export function ActivityView(props: { snapshot: BridgeSnapshot }) {
           icon="bar-chart-3"
           onPress={() => setActivitySubView('usage')}
         >
-          用量统计
+          {tr('Usage', '用量统计')}
         </Button>
       </Row>
 

@@ -1,4 +1,5 @@
 // Orca Bot `webhook.call` dispatcher with exponential backoff retry and strict URL redaction.
+import { tr } from '../i18n'
 import type { FeishuChatType, SenderRole } from '../types'
 import { sleepUnref, unrefTimer } from './utils'
 
@@ -119,7 +120,7 @@ export class OrcaWebhookDispatcher implements BotDispatcher {
     if (!webhookUrl) {
       return {
         accepted: false, attempts: 0,
-        error: `目标 Bot (${payload.target_bot}) 的 Orca Webhook URL 未配置。请在插件面板编辑配置并粘贴对应自动化卡片的 Webhook URL。`
+        error: tr('Missing Orca webhook for {0}. Edit the bot and paste the URL from its automation.', '目标 Bot ({0}) 的 Orca Webhook URL 未配置。请在插件面板编辑配置并粘贴对应自动化卡片的 Webhook URL。', payload.target_bot)
       }
     }
 
@@ -143,7 +144,7 @@ export class OrcaWebhookDispatcher implements BotDispatcher {
         if (res.ok) return { accepted: true, statusCode: res.status, attempts: attempt }
         lastStatusCode = res.status
         const code = await safeErrorCode(res)
-        lastError = `Orca Webhook 返回 HTTP ${res.status}${code ? ` (code=${code})` : ''}`
+        lastError = tr('Orca webhook returned HTTP {0}{1}', 'Orca Webhook 返回 HTTP {0}{1}', res.status, code ? ` (code=${code})` : '')
         if (res.status !== 429 && res.status !== 503) {
           this.log(`webhook non-retryable HTTP ${res.status} ${tag(attempt)}`)
           return { accepted: false, statusCode: res.status, attempts: attempt, error: lastError }
@@ -153,14 +154,14 @@ export class OrcaWebhookDispatcher implements BotDispatcher {
         lastStatusCode = undefined
         const detail = formatErrorWithCause(err)
         if (isTimeoutOrAbortError(err, controller.signal.aborted)) {
-          lastError = `调用 Orca Webhook 响应超时: ${detail}`
+          lastError = tr('Orca webhook timed out: {0}', '调用 Orca Webhook 响应超时: {0}', detail)
           this.log(`webhook timeout without retry ${tag(attempt)}: ${detail}`)
           return { accepted: false, statusCode: undefined, attempts: attempt, error: lastError }
         }
-        lastError = `调用 Orca Webhook 失败: ${detail}`
+        lastError = tr('Orca webhook failed: {0}', '调用 Orca Webhook 失败: {0}', detail)
         this.log(`webhook network error ${tag(attempt)}: ${detail}`)
       } finally { clearTimeout(timer) }
     }
-    return { accepted: false, statusCode: lastStatusCode, attempts: total, error: `${lastError}（已重试 ${total} 次）` }
+    return { accepted: false, statusCode: lastStatusCode, attempts: total, error: tr('{0} (retries: {1})', '{0}（已重试 {1} 次）', lastError, total) }
   }
 }

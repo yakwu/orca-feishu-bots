@@ -1,5 +1,6 @@
 // Security guard: Owner pairing (6-digit code / prebound creator / cross-bot union_id reuse),
 // paired `/pair` interception, group allowlist & mention/prefix rules, and notify boundary re-checks.
+import { tr } from '../i18n'
 import { createHash, randomInt } from 'node:crypto'
 import { parseAllowedChatIds, validMemberIds } from './allowlist'
 import type { FeishuIncomingMessage } from '../feishu/types'
@@ -85,19 +86,19 @@ export function evaluateNotifyTarget(
   ctx: { ownerState: OwnerPairingState; allowedChatIds: readonly string[]; botScope: string }
 ): NotifyTargetDecision {
   if (!ctx.ownerState.ownerOpenId) {
-    return { allowed: false, reason: 'owner_unpaired', message: 'No Owner is paired for this bot; proactive messages are disabled until pairing completes.' }
+    return { allowed: false, reason: 'owner_unpaired', message: tr('No Owner is paired for this bot; proactive messages are disabled until pairing completes.', '请先完成 Owner 认主，再发送主动通知。') }
   }
   if (target.tenantAppScope !== ctx.botScope && !target.tenantAppScope.startsWith(`${ctx.botScope}|`)) {
-    return { allowed: false, reason: 'app_changed', message: 'This conversation belongs to a different or reconfigured Feishu app and can no longer be messaged.' }
+    return { allowed: false, reason: 'app_changed', message: tr('This conversation belongs to a different or reconfigured Feishu app and can no longer be messaged.', '飞书应用已变更，无法向该会话发送消息。') }
   }
   if (target.chatType === 'p2p') {
     return ctx.ownerState.ownerDmChatId && target.chatId === ctx.ownerState.ownerDmChatId
       ? { allowed: true }
-      : { allowed: false, reason: 'not_owner_dm', message: "This direct-message conversation is not the paired Owner's DM." }
+      : { allowed: false, reason: 'not_owner_dm', message: tr("This direct-message conversation is not the paired Owner's DM.", '该私聊与已绑定的 Owner 不匹配。') }
   }
   return ctx.allowedChatIds.includes(target.chatId)
     ? { allowed: true }
-    : { allowed: false, reason: 'group_not_allowed', message: 'This group conversation is no longer in the allowedChatIds allowlist.' }
+    : { allowed: false, reason: 'group_not_allowed', message: tr('This group conversation is no longer in the allowedChatIds allowlist.', '该群已移出白名单。') }
 }
 
 export type GuardDecision =
@@ -116,9 +117,9 @@ type MemberPolicy = Partial<Pick<BotCoreFields, 'groupTriggerPolicy' | 'allowedM
 
 export function normalizeMemberIds(raw: unknown): string {
   if (raw === undefined) return ''
-  if (typeof raw !== 'string') throw new Error('allowedMemberOpenIds 必须是字符串')
+  if (typeof raw !== 'string') throw new Error(tr('allowedMemberOpenIds must be a string', 'allowedMemberOpenIds 必须是字符串'))
   const ids = parseAllowedChatIds(raw)
-  if (!validMemberIds(ids)) throw new Error('成员 open_id（allowedMemberOpenIds）格式无效，请填写 ou_ 开头的 ID。')
+  if (!validMemberIds(ids)) throw new Error(tr('Enter member open_id values starting with ou_ in allowedMemberOpenIds.', '成员 open_id（allowedMemberOpenIds）格式无效，请填写 ou_ 开头的 ID。'))
   return ids.join('\n')
 }
 
@@ -144,13 +145,13 @@ const omitPendingCode = ({ pendingCode: _drop, ...rest }: OwnerPairingState): Ow
 function evaluatePairingVerification(msg: FeishuIncomingMessage, ownerState: OwnerPairingState, now: number, defaultBotName: string): GuardDecision {
   const attempt = extractPairingAttempt(msg.text), pending = ownerState.pendingCode
   if (!attempt) {
-    return { action: 'reply_only', reason: 'pairing_required', replyText: '当前机器人尚未完成 Owner 认主。请在 Orca「Feishu Bots」面板生成 6 位配对码，然后在本私聊发送 `/pair <配对码>` 完成绑定。' }
+    return { action: 'reply_only', reason: 'pairing_required', replyText: tr('Generate a six-digit code in Orca’s Feishu Bots panel, then send `/pair <code>` in this DM to pair the bot.', '当前机器人尚未完成 Owner 认主。请在 Orca「Feishu Bots」面板生成 6 位配对码，然后在本私聊发送 `/pair <配对码>` 完成绑定。') }
   }
   if (!pending) {
-    return { action: 'reply_only', reason: 'pairing_required', replyText: '当前没有有效的配对码。请先在 Orca「Feishu Bots」面板生成新的 6 位配对码后再发送。' }
+    return { action: 'reply_only', reason: 'pairing_required', replyText: tr('No active code. Generate a six-digit code in Orca’s Feishu Bots panel and try again.', '当前没有有效的配对码。请先在 Orca「Feishu Bots」面板生成新的 6 位配对码后再发送。') }
   }
   if (now > pending.expiresAt) {
-    return { action: 'reply_only', reason: 'pairing_expired', nextOwnerState: omitPendingCode(ownerState), replyText: '该配对码已过期（有效期 10 分钟）。请在 Orca「Feishu Bots」面板重新生成配对码。' }
+    return { action: 'reply_only', reason: 'pairing_expired', nextOwnerState: omitPendingCode(ownerState), replyText: tr('The code expired after 10 minutes. Generate another in Orca’s Feishu Bots panel.', '该配对码已过期（有效期 10 分钟）。请在 Orca「Feishu Bots」面板重新生成配对码。') }
   }
   if (attempt === pending.code) {
     const isSameOwner = Boolean(ownerState.ownerOpenId && msg.senderOpenId === ownerState.ownerOpenId)
@@ -163,17 +164,17 @@ function evaluatePairingVerification(msg: FeishuIncomingMessage, ownerState: Own
         ...(unionId ? { ownerUnionId: unionId } : {}), ...(ownerName ? { ownerName } : {}),
         pairedAt: now
       },
-      replyText: `配对成功！已将当前飞书账号绑定为本机 Orca Bot (${defaultBotName}) 的唯一 Owner。现在可直接私聊发送需求，或在白名单群内 \`@机器人\` 触发。`
+      replyText: tr('Paired! You are the sole owner of {0}. Send a DM or mention the bot in an allowed group.', '配对成功！已将当前飞书账号绑定为本机 Orca Bot ({0}) 的唯一 Owner。现在可直接私聊发送需求，或在白名单群内 `@机器人` 触发。', defaultBotName)
     }
   }
   const nextAttempts = pending.attempts + 1
   if (nextAttempts >= pending.maxAttempts) {
-    return { action: 'reply_only', reason: 'pairing_locked', nextOwnerState: omitPendingCode(ownerState), replyText: `配对码错误次数已达上限（${pending.maxAttempts} 次），当前配对码已作废。请在 Orca 面板重新生成。` }
+    return { action: 'reply_only', reason: 'pairing_locked', nextOwnerState: omitPendingCode(ownerState), replyText: tr('Code invalidated after {0} incorrect attempts. Generate another in Orca.', '配对码错误次数已达上限（{0} 次），当前配对码已作废。请在 Orca 面板重新生成。', pending.maxAttempts) }
   }
   return {
     action: 'reply_only', reason: 'pairing_invalid',
     nextOwnerState: { ...ownerState, pendingCode: { ...pending, attempts: nextAttempts } },
-    replyText: `配对码不正确（剩余 ${pending.maxAttempts - nextAttempts} 次机会）。`
+    replyText: tr('Incorrect code. Attempts left: {0}.', '配对码不正确（剩余 {0} 次机会）。', pending.maxAttempts - nextAttempts)
   }
 }
 
@@ -193,8 +194,8 @@ function evaluateUnpairedDm(msg: FeishuIncomingMessage, ctx: GuardContext): Guar
         pairedAt: now
       },
       replyText: ownerState.copiedFromBotId
-        ? '已自动完成 Owner 认主（复用同租户已绑定机器人的 Owner 身份）。请重新发送你的需求，或在白名单群内 `@机器人` 触发。'
-        : '已自动完成 Owner 认主：你就是一键创建该飞书机器人的账号。请重新发送你的需求，或在白名单群内 `@机器人` 触发。'
+        ? tr('Paired using your owner identity from another bot in this tenant. Resend your request or mention the bot in an allowed group.', '已自动完成 Owner 认主（复用同租户已绑定机器人的 Owner 身份）。请重新发送你的需求，或在白名单群内 `@机器人` 触发。')
+        : tr('Paired using the account that created this bot. Resend your request or mention the bot in an allowed group.', '已自动完成 Owner 认主：你就是一键创建该飞书机器人的账号。请重新发送你的需求，或在白名单群内 `@机器人` 触发。')
     }
   }
   const decision = evaluatePairingVerification(msg, ownerState, now, defaultRoute.name)
@@ -212,10 +213,10 @@ export function evaluateIncomingMessage(msg: FeishuIncomingMessage, ctx: GuardCo
     if (msg.senderOpenId !== ownerState.ownerOpenId) {
       return isPairCommand(msg.text) && ownerState.pendingCode
         ? evaluatePairingVerification(msg, ownerState, now, defaultRoute.name)
-        : { action: 'reply_only', reason: 'unauthorized_sender', replyText: '抱歉，当前机器人已绑定其他 Owner，未授权的私聊消息不会唤醒 Bot。' }
+        : { action: 'reply_only', reason: 'unauthorized_sender', replyText: tr('This bot belongs to another owner. Only the owner can use DMs.', '抱歉，当前机器人已绑定其他 Owner，未授权的私聊消息不会唤醒 Bot。') }
     }
     if (isPairCommand(msg.text)) {
-      return { action: 'reply_only', reason: 'already_paired', replyText: '你的飞书账号已完成 Owner 认主，直接发消息即可对话；如需换绑请在 Orca「Feishu Bots」面板撤销配对。' }
+      return { action: 'reply_only', reason: 'already_paired', replyText: tr('Already paired. Send a message to chat or unpair in Orca’s Feishu Bots panel to change owners.', '你的飞书账号已完成 Owner 认主，直接发消息即可对话；如需换绑请在 Orca「Feishu Bots」面板撤销配对。') }
     }
     const match = extractBotRouteCommand(msg.text, routes)
     if (!match.matched) {
@@ -225,7 +226,7 @@ export function evaluateIncomingMessage(msg: FeishuIncomingMessage, ctx: GuardCo
     const route = match.matched ? match.route : defaultRoute
     const promptText = match.matched ? match.prompt : msg.text.trim()
     if (!promptText) {
-      return { action: 'reply_only', reason: 'empty_prompt', replyText: match.matched ? `请在 \`/${route.name}\` 后附带具体任务内容。` : '请输入具体需求内容后再发送给 Orca Bot。' }
+      return { action: 'reply_only', reason: 'empty_prompt', replyText: match.matched ? tr('Add a task after `/{0}`.', '请在 `/{0}` 后附带具体任务内容。', route.name) : tr('Enter a request for the Orca Bot.', '请输入具体需求内容后再发送给 Orca Bot。') }
     }
     return { action: 'dispatch', targetBot: route.name, webhookUrl: route.webhookUrl, promptText, replyInThreadPreferred: Boolean(msg.threadId), routeExplicit: match.matched }
   }
@@ -240,15 +241,15 @@ export function evaluateIncomingMessage(msg: FeishuIncomingMessage, ctx: GuardCo
   const isOwner = Boolean(ownerState.ownerOpenId) && msg.senderOpenId === ownerState.ownerOpenId
   if (!mentioned && (!ctx.allowGroupPrefixWithoutMention || !isOwner)) return { action: 'ignore', reason: 'group_missing_mention_or_prefix' }
   if (!isOwner && (!ownerState.ownerOpenId || localCmd || !permitsGroupMember(ctx, msg.senderOpenId))) {
-    return { action: 'reply_only', reason: 'unauthorized_sender', replyText: localCmd ? '仅 Owner 可使用本地命令。' : '你没有在此群唤醒该机器人的权限。' }
+    return { action: 'reply_only', reason: 'unauthorized_sender', replyText: localCmd ? tr('Only the owner can use local commands.', '仅 Owner 可使用本地命令。') : tr('You do not have permission to use this bot in this group.', '你没有在此群唤醒该机器人的权限。') }
   }
   if (localCmd) return { action: 'local_command', command: localCmd, replyInThreadPreferred: Boolean(msg.threadId) }
   if (!match.prompt) {
     return {
       action: 'reply_only', reason: 'empty_prompt',
       replyText: match.matched
-        ? `请在 \`/${route.name}\` 后附带具体任务内容，例如：\`${mentioned ? '@机器人 ' : ''}/${route.name} 帮我看下当前改动\`。`
-        : '请在 `@机器人` 后附带具体任务内容，例如：`@机器人 帮我看下当前改动`。'
+        ? tr('Add a task after `/{0}`, e.g. `{1}/{2} Review my changes`.', '请在 `/{0}` 后附带具体任务内容，例如：`{1}/{2} 帮我看下当前改动`。', route.name, mentioned ? tr('@bot ', '@机器人 ') : '', route.name)
+        : tr('Add a task after the mention, e.g. `@bot Review my changes`.', '请在 `@机器人` 后附带具体任务内容，例如：`@机器人 帮我看下当前改动`。')
     }
   }
   return { action: 'dispatch', targetBot: route.name, webhookUrl: route.webhookUrl, promptText: match.prompt, replyInThreadPreferred: Boolean(msg.threadId), routeExplicit: match.matched }

@@ -1,4 +1,5 @@
 // Panel state atoms, iOS Push/Pop navigation stack, unified draft sync, and Worker RPC actions. Zero Node built-ins.
+import { setLanguage, tr } from '../i18n'
 import { atom, files, plugin, read, set, shell, update, type PanelContext } from 'orca'
 import { lookupKnownWebhookBot } from '../core/routes'
 import { parseAllowedChatIds, validMemberIds } from '../core/allowlist'
@@ -142,9 +143,13 @@ export const isRouteDraftEmpty = (d: AddRouteDraft): boolean =>
   !d.botId || (!d.routeName.trim() && !d.routeNameCustom && !d.webhookUrl.trim())
 
 export const formatImportSummary = (r: ConfigImportResult): string =>
-  `导入完成：新增 ${r.added} 个，更新 ${r.updated} 个${
-    r.needsAppSecret > 0 ? `；其中 ${r.needsAppSecret} 个待补填 App Secret 后连接` : '；已有机器人均保留本地 App Secret'
-  }。`
+  tr(
+    'Imported. Added: {0}, updated: {1}{2}.',
+    '导入完成：新增 {0} 个，更新 {1} 个{2}。',
+    r.added,
+    r.updated,
+    r.needsAppSecret > 0 ? tr('. Bots requiring an App Secret to connect: {0}', '；其中 {0} 个待补填 App Secret 后连接', r.needsAppSecret) : tr('. Existing bots kept their local App Secrets', '；已有机器人均保留本地 App Secret')
+  )
 
 export function formatBytesCompact(bytes: number): string {
   const b = Math.max(0, Math.round(Number.isFinite(bytes) ? bytes : 0))
@@ -319,6 +324,7 @@ function fallbackFilterSnapshotRequests(snap: BridgeSnapshot, filter: RequestFil
 }
 
 export function applySnapshot(snap: BridgeSnapshot): void {
+  setLanguage(snap.settings.language)
   set(snapshotAtom, snap)
   const cur = read(selectedBotIdAtom)
   if (snap.bots.length === 0) {
@@ -506,9 +512,9 @@ export async function loadLocalContext(): Promise<void> {
 export async function openBotWorkspace(targetBot: string): Promise<void> {
   try {
     const res = await plugin.request('bot.openWorkspace', { targetBot })
-    if (!res.opened) set(noticeAtom, { tone: 'warning', text: res.reason ?? '无法打开 Bot 工作区' })
+    if (!res.opened) set(noticeAtom, { tone: 'warning', text: res.reason ?? tr('Could not open the bot workspace', '无法打开 Bot 工作区') })
   } catch (err) {
-    set(noticeAtom, { tone: 'warning', text: `无法打开 Bot 工作区：${errText(err)}` })
+    set(noticeAtom, { tone: 'warning', text: tr('Could not open the bot workspace: {0}', '无法打开 Bot 工作区：{0}', errText(err)) })
   }
 }
 
@@ -669,7 +675,7 @@ export function updateUsageFilter(patch: Partial<UsageFilterState>): void {
 export async function refreshUsageAttribution(): Promise<void> {
   if (read(usageRefreshingAtom)) return
   if (read(snapshotAtom)?.settings.enableUsageAttribution === false) {
-    set(noticeAtom, { tone: 'warning', text: '本地用量归因已关闭，可在「数据与连接工具」或插件设置中重新开启' })
+    set(noticeAtom, { tone: 'warning', text: tr('Enable usage attribution in Data and connections or plugin settings', '本地用量归因已关闭，可在「数据与连接工具」或插件设置中重新开启') })
     return
   }
   set(usageRefreshingAtom, true)
@@ -686,10 +692,10 @@ export async function refreshUsageAttribution(): Promise<void> {
     set(
       noticeAtom,
       res.disabled
-        ? { tone: 'warning', text: '本地用量归因已关闭，未扫描本地库与日志' }
+        ? { tone: 'warning', text: tr('Usage attribution is off. Local databases and logs were skipped.', '本地用量归因已关闭，未扫描本地库与日志') }
         : {
             tone: 'success',
-            text: res.updated > 0 ? `已刷新补算：更新 ${res.updated}/${res.scanned} 条近 24h 请求用量` : `已检查近 24h 共 ${res.scanned} 条请求，当前用量均为最新`
+            text: res.updated > 0 ? tr('Updated usage for {0}/{1} requests from the last 24 hours', '已刷新补算：更新 {0}/{1} 条近 24h 请求用量', res.updated, res.scanned) : tr('Usage is current for all {0} requests from the last 24 hours', '已检查近 24h 共 {0} 条请求，当前用量均为最新', res.scanned)
           }
     )
   } catch (err) {
@@ -702,18 +708,18 @@ export async function refreshUsageAttribution(): Promise<void> {
 export const setUsageAttributionEnabled = (enabled: boolean) =>
   snapRpc(
     () => plugin.request('settings.setUsageAttribution', { enabled }),
-    enabled ? '已开启本地 Token 用量归因' : '已关闭本地 Token 用量归因（不再扫描本地库与日志）'
+    enabled ? tr('Local usage attribution enabled', '已开启本地 Token 用量归因') : tr('Usage attribution off. Local database and log scans stopped.', '已关闭本地 Token 用量归因（不再扫描本地库与日志）')
   )
 
 export const setGroupRelaySettings = (input: { enabled?: boolean; maxRounds?: number }) => {
   const success =
     typeof input.enabled === 'boolean'
       ? input.enabled
-        ? '已开启群聊多机器人接力'
-        : '已关闭群聊多机器人接力'
+        ? tr('Group relay enabled', '已开启群聊多机器人接力')
+        : tr('Group relay disabled', '已关闭群聊多机器人接力')
       : typeof input.maxRounds === 'number'
-        ? `群聊接力最大轮次已设为 ${input.maxRounds} 轮`
-        : '已更新群聊接力设置'
+        ? tr('Group relay limit set to {0}', '群聊接力最大轮次已设为 {0} 轮', input.maxRounds)
+        : tr('Group relay settings updated', '已更新群聊接力设置')
   return snapRpc(() => plugin.request('settings.setGroupRelay', input), success)
 }
 
@@ -727,9 +733,9 @@ export async function loadStorageStats(): Promise<void> {
 }
 
 function formatMaintenanceNotice(label: string, res: HistoryMaintenanceResult, extra?: string): string {
-  const countPart = res.beforeCount !== res.afterCount ? `明细 ${res.beforeCount} → ${res.afterCount} 条` : `处理 ${res.affectedCount} 条明细`
-  const freedPart = `释放 ${formatBytesCompact(res.freedBytes)}`
-  return `${label}完成：${countPart}，${freedPart}${extra ? `（${extra}）` : ''}`
+  const countPart = res.beforeCount !== res.afterCount ? tr('Records: {0} → {1}', '明细 {0} → {1} 条', res.beforeCount, res.afterCount) : tr('Records processed: {0}', '处理 {0} 条明细', res.affectedCount)
+  const freedPart = tr('Freed {0}', '释放 {0}', formatBytesCompact(res.freedBytes))
+  return tr('{0} complete. {1}. {2}{3}', '{0}完成：{1}，{2}{3}', label, countPart, freedPart, extra ? tr(' ({0})', '（{0}）', extra) : '')
 }
 
 export async function runCompactHistory(): Promise<void> {
@@ -740,14 +746,14 @@ export async function runCompactHistory(): Promise<void> {
       after: async (r) => {
         set(confirmHistoryActionAtom, null)
         set(storageStatsAtom, r.storage)
-        set(noticeAtom, { tone: 'success', text: formatMaintenanceNotice('压缩历史明细', r, '保留筛选维度与累计用量') })
+        set(noticeAtom, { tone: 'success', text: formatMaintenanceNotice(tr('History compression', '压缩历史明细'), r, tr('Filters and usage totals preserved', '保留筛选维度与累计用量')) })
       }
     }
   )
 }
 
 export async function runPruneHistory(retention: HistoryPruneRetention): Promise<void> {
-  const label = retention === '7d' ? '清理 7 天前明细' : retention === '30d' ? '清理 30 天前明细' : '清理已结束明细'
+  const label = retention === '7d' ? tr('Cleanup of records older than 7 days', '清理 7 天前明细') : retention === '30d' ? tr('Cleanup of records older than 30 days', '清理 30 天前明细') : tr('Cleanup of closed requests', '清理已结束明细')
   await rpcAction(
     () => plugin.request('history.prune', { retention }),
     {
@@ -756,7 +762,7 @@ export async function runPruneHistory(retention: HistoryPruneRetention): Promise
         set(confirmHistoryActionAtom, null)
         set(storageStatsAtom, r.storage)
         set(requestQueryResultAtom, null)
-        set(noticeAtom, { tone: 'success', text: formatMaintenanceNotice(label, r, '按天统计账本已保留') })
+        set(noticeAtom, { tone: 'success', text: formatMaintenanceNotice(label, r, tr('Daily totals preserved', '按天统计账本已保留')) })
       }
     }
   )
@@ -772,7 +778,7 @@ export async function runClearHistory(): Promise<void> {
         set(storageStatsAtom, r.storage)
         set(requestQueryResultAtom, null)
         set(usageReportAtom, null)
-        set(noticeAtom, { tone: 'success', text: formatMaintenanceNotice('清空历史与统计', r, '机器人配置与 Owner 认主不受影响') })
+        set(noticeAtom, { tone: 'success', text: formatMaintenanceNotice(tr('History and usage reset', '清空历史与统计'), r, tr('Bot settings and owner pairings preserved', '机器人配置与 Owner 认主不受影响')) })
       }
     }
   )
@@ -804,7 +810,7 @@ export async function submitUpdateBot(botId: string): Promise<void> {
         ...(submitMembers ? { allowedMemberOpenIds: d.allowedMemberOpenIds } : {}),
         groupReplyMode: d.groupReplyMode, sessionMode: d.sessionMode ?? DEFAULT_SESSION_MODE, autoConnect: d.autoConnect
       }),
-    '已保存配置',
+    tr('Settings saved', '已保存配置'),
     async () => {
       patchDrafts({ editingBotId: null, edit: { ...EMPTY_EDIT_DRAFT } }, false)
       await clearDraftScope('edit')
@@ -824,7 +830,7 @@ export async function submitCreateBot(): Promise<void> {
         ...reuseArgs(d.webhookUrl.trim(), explicitTarget),
         ...(d.copyOwnerFromBotId ? { copyOwnerFromBotId: d.copyOwnerFromBotId } : {})
       }),
-    '已创建机器人',
+    tr('Bot created', '已创建机器人'),
     async (snap) => {
       const created = snap.bots[snap.bots.length - 1]
       if (created) set(selectedBotIdAtom, created.id)
@@ -843,33 +849,33 @@ export async function submitAddSecondaryRoute(botId: string): Promise<void> {
   const routeName = d.routeName.trim()
   await snapRpc(
     () => plugin.request('bot.addRoute', { botId, routeName, ...reuseArgs(d.webhookUrl.trim(), routeName) }),
-    `已添加次要路由 /${routeName}`,
+    tr('Added route /{0}', '已添加次要路由 /{0}', routeName),
     async () => { patchDrafts({ route: { ...EMPTY_ROUTE_DRAFT } }, false); await clearDraftScope('route') }
   )
 }
 
 export const removeSecondaryRoute = (botId: string, routeName: string) =>
-  snapRpc(() => plugin.request('bot.removeRoute', { botId, routeName }), `已删除次要路由 /${routeName}`)
+  snapRpc(() => plugin.request('bot.removeRoute', { botId, routeName }), tr('Removed route /{0}', '已删除次要路由 /{0}', routeName))
 export const deleteBot = (botId: string) =>
-  snapRpc(() => plugin.request('bot.delete', { botId }), '已删除机器人', async () => {
+  snapRpc(() => plugin.request('bot.delete', { botId }), tr('Bot deleted', '已删除机器人'), async () => {
     set(confirmDeleteBotIdAtom, null)
     set(routeAtom, 'root')
     patchDrafts({ editingBotId: null, edit: { ...EMPTY_EDIT_DRAFT } }, false)
     await clearDraftScope('edit')
   })
-export const reconnectBot = (botId?: string) => snapRpc(() => plugin.request('bot.reconnect', botId ? { botId } : {}), botId ? undefined : '已触发重连全部机器人')
+export const reconnectBot = (botId?: string) => snapRpc(() => plugin.request('bot.reconnect', botId ? { botId } : {}), botId ? undefined : tr('Reconnecting all bots', '已触发重连全部机器人'))
 export const disconnectBot = (botId: string) => snapRpc(() => plugin.request('bot.disconnect', { botId }))
-export const refreshBotInfo = (botId: string) => snapRpc(() => plugin.request('bot.refreshInfo', { botId }), '已刷新 Bot Open ID')
+export const refreshBotInfo = (botId: string) => snapRpc(() => plugin.request('bot.refreshInfo', { botId }), tr('Bot Open ID refreshed', '已刷新 Bot Open ID'))
 export const generatePairingCode = (botId: string) => rpcAction(() => plugin.request('owner.generateCode', { botId }), { applySnap: (r) => r.snapshot })
-export const revokeOwner = (botId: string) => snapRpc(() => plugin.request('owner.revoke', { botId }), '已撤销 Owner 认主')
+export const revokeOwner = (botId: string) => snapRpc(() => plugin.request('owner.revoke', { botId }), tr('Owner unpaired', '已撤销 Owner 认主'))
 export const copyOwnerFrom = async (fromBotId: string, toBotId: string): Promise<void> => {
   if (!fromBotId) return
-  await snapRpc(() => plugin.request('owner.copyFrom', { fromBotId, toBotId }), '已配置同租户 Owner 复用，首次私聊后生效', async () => {
+  await snapRpc(() => plugin.request('owner.copyFrom', { fromBotId, toBotId }), tr('Owner reuse configured. Send a DM to confirm.', '已配置同租户 Owner 复用，首次私聊后生效'), async () => {
     patchDrafts({ copyOwnerSource: '' }, false); await clearDraftScope('owner')
   })
 }
 export const saveOwnerName = (botId: string) =>
-  snapRpc(() => plugin.request('owner.updateName', { botId, ownerName: read(draftsAtom).ownerName }), '已更新 Owner 称呼', async () => {
+  snapRpc(() => plugin.request('owner.updateName', { botId, ownerName: read(draftsAtom).ownerName }), tr('Owner display name updated', '已更新 Owner 称呼'), async () => {
     patchDrafts({ ownerName: '' }, false); await clearDraftScope('owner')
   })
 
@@ -902,7 +908,7 @@ export async function saveConfigBackupFile(): Promise<void> {
   if (!data) return
   await rpcAction(async () => {
     const res = await files.saveAs({ suggestedName: 'feishu-bots-backup.json', mimeType: 'application/json', data })
-    if (res.status === 'saved') set(noticeAtom, { tone: 'success', text: '已保存配置备份文件' })
+    if (res.status === 'saved') set(noticeAtom, { tone: 'success', text: tr('Configuration backup saved', '已保存配置备份文件') })
   })
 }
 

@@ -1,5 +1,6 @@
 // Multi-bot concurrent runtime manager: owns per-bot WebSocket clients, secrets, CRUD,
 // owner pairing management, and delegates incoming/callback execution to RequestEngine.
+import { tr } from '../i18n'
 import { randomUUID } from 'node:crypto'
 import type { CallbackOutcome } from '../bridge/callback-server'
 import type { FeishuClient, FeishuIncomingMessage } from '../feishu/types'
@@ -47,7 +48,7 @@ export type { IncomingResult } from './request-engine'
 
 const IDLE_REGISTRATION: RegistrationSnapshot = { state: 'idle' }
 const UNRESOLVED_SETUP: SetupSnapshot = { pluginDir: null, mcpBridgePath: null, pluginDirSource: 'unresolved' }
-const INVALID_TARGET_BOT_MSG = '绑定 Orca Bot 名称格式无效（不能为空、不能以 # 开头、不能包含 = 或换行符）'
+const invalidTargetBotMessage = () => tr('Enter an Orca Bot name without a leading #, equals signs or line breaks.', '绑定 Orca Bot 名称格式无效（不能为空、不能以 # 开头、不能包含 = 或换行符）')
 const STARTUP_USAGE_REFRESH_DELAY_MS = 1_500
 const CONVERSATION_MAX_ITEMS = 50
 const STALE_FAILED_RETRY_SKIP_MS = 15 * 60_000
@@ -74,18 +75,18 @@ interface BotRuntime { client: FeishuClient; status: BotConnectionSnapshot }
 const normalizeDomain = (raw: string | undefined, fb = FEISHU_OPEN_DOMAIN): string =>
   (raw?.trim() || fb).replace(/\/+$/, '') || fb
 
-const assertValidTargetBot = (name: string, msg = INVALID_TARGET_BOT_MSG): void => {
+const assertValidTargetBot = (name: string, msg = invalidTargetBotMessage()): void => {
   if (!name || name.length > 80 || !isValidBotName(name)) throw new Error(msg)
 }
 
 const normalizeOptionalFastWebhookUrl = (raw: string | undefined): string => {
   const clean = raw?.trim() ?? ''
   if (!clean) return ''
-  if (/[\r\n]/.test(clean) || clean.length > 2048) throw new Error('轻量路由 Webhook URL 格式无效')
+  if (/[\r\n]/.test(clean) || clean.length > 2048) throw new Error(tr('Invalid fast route webhook URL', '轻量路由 Webhook URL 格式无效'))
   let parsed: URL
-  try { parsed = new URL(clean) } catch { throw new Error('轻量路由 Webhook URL 格式无效（必须为 http:// 或 https:// 链接）') }
+  try { parsed = new URL(clean) } catch { throw new Error(tr('Enter an HTTP or HTTPS URL for the fast route', '轻量路由 Webhook URL 格式无效（必须为 http:// 或 https:// 链接）')) }
   if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.host) {
-    throw new Error('轻量路由 Webhook URL 协议无效（仅支持 http:// 或 https://）')
+    throw new Error(tr('The fast route requires HTTP or HTTPS', '轻量路由 Webhook URL 协议无效（仅支持 http:// 或 https://）'))
   }
   return clean
 }
@@ -216,7 +217,7 @@ export class BotManager {
 
   private requireBot(botId: string): BotProfile {
     const bot = this.store.getBot(botId)
-    if (!bot) throw new Error(`机器人不存在: ${botId}`)
+    if (!bot) throw new Error(tr('Bot not found: {0}', '机器人不存在: {0}', botId))
     return bot
   }
 
@@ -230,7 +231,7 @@ export class BotManager {
     const clean = reuseName.trim()
     if (!clean) return ''
     const saved = findSavedWebhookUrlForOrcaBot(this.store.listBots(), clean)
-    if (!saved && required) throw new Error(`未找到「${clean}」已保存的 Webhook URL，请手动填写`)
+    if (!saved && required) throw new Error(tr('No webhook saved for “{0}”. Enter a URL manually.', '未找到「{0}」已保存的 Webhook URL，请手动填写', clean))
     return saved ?? ''
   }
 
@@ -242,9 +243,9 @@ export class BotManager {
     await this.store.load()
     const name = input.name.trim(), appId = input.appId.trim(), appSecret = input.appSecret.trim()
     const targetBot = input.targetBot.trim() || name || 'MyBot'
-    if (!name) throw new Error('机器人名称不能为空')
-    if (!appId) throw new Error('Feishu App ID 不能为空')
-    if (!appSecret) throw new Error('Feishu App Secret 不能为空')
+    if (!name) throw new Error(tr('Enter a bot name', '机器人名称不能为空'))
+    if (!appId) throw new Error(tr('Enter the Feishu App ID', 'Feishu App ID 不能为空'))
+    if (!appSecret) throw new Error(tr('Enter the Feishu App Secret', 'Feishu App Secret 不能为空'))
     assertValidTargetBot(targetBot)
 
     const fastWebhookUrl = normalizeOptionalFastWebhookUrl(input.fastWebhookUrl)
@@ -337,13 +338,13 @@ export class BotManager {
   async addBotRoute(input: AddBotRouteInput): Promise<BotProfile> {
     await this.store.load()
     const existing = this.requireBot(input.botId), routeName = input.routeName.trim()
-    assertValidTargetBot(routeName, '次要路由的 Orca Bot 名称格式无效')
+    assertValidTargetBot(routeName, tr('Invalid Orca Bot name for the secondary route', '次要路由的 Orca Bot 名称格式无效'))
     if (routeName.toLowerCase() === existing.targetBot.trim().toLowerCase()) {
-      throw new Error(`「${routeName}」已是当前机器人的默认主 Bot，无需重复添加为次要路由`)
+      throw new Error(tr('“{0}” is already the primary bot. Choose a different secondary bot.', '「{0}」已是当前机器人的默认主 Bot，无需重复添加为次要路由', routeName))
     }
     const explicitUrl = input.webhookUrl?.trim() ?? ''
-    if (explicitUrl && /[\r\n]/.test(explicitUrl)) throw new Error('Webhook URL 不能包含换行符')
-    const resolvedUrl = explicitUrl || (input.reuseWebhookFromBot?.trim() ? this.resolveSavedWebhook(input.reuseWebhookFromBot, true) : (() => { throw new Error('请填写次要路由的 Webhook URL') })())
+    if (explicitUrl && /[\r\n]/.test(explicitUrl)) throw new Error(tr('Remove line breaks from the webhook URL', 'Webhook URL 不能包含换行符'))
+    const resolvedUrl = explicitUrl || (input.reuseWebhookFromBot?.trim() ? this.resolveSavedWebhook(input.reuseWebhookFromBot, true) : (() => { throw new Error(tr('Enter the secondary webhook URL', '请填写次要路由的 Webhook URL')) })())
     const nextRoutes = parseExtraBotRoutes(existing.botRoutes).filter((r) => r.name.toLowerCase() !== routeName.toLowerCase())
     nextRoutes.push({ name: routeName, webhookUrl: resolvedUrl })
     const updated: BotProfile = { ...existing, botRoutes: serializeExtraBotRoutes(nextRoutes), updatedAt: this.now() }
@@ -443,7 +444,7 @@ export class BotManager {
     await this.store.load()
     if (botId) {
       const bot = this.requireBot(botId)
-      if (!(await this.refreshSecretPresence(bot.id))) throw new Error('该机器人尚未补填 App Secret，请先点击「编辑」补填后再连接')
+      if (!(await this.refreshSecretPresence(bot.id))) throw new Error(tr('Click Edit and enter the App Secret before connecting', '该机器人尚未补填 App Secret，请先点击「编辑」补填后再连接'))
       return this.connectBot(botId)
     }
     await Promise.allSettled(this.store.listBots().map(async (b) => { if (await this.refreshSecretPresence(b.id)) await this.connectBot(b.id) }))
@@ -491,7 +492,7 @@ export class BotManager {
 
   async refreshBotInfo(botId: string): Promise<void> {
     const rt = this.runtimes.get(botId)
-    if (!rt) throw new Error('机器人未连接')
+    if (!rt) throw new Error(tr('Bot disconnected', '机器人未连接'))
     await rt.client.refreshBotInfo({ force: true })
     rt.status = rt.client.getStatus()
     this.emitSnapshot({ immediate: true })
@@ -533,13 +534,13 @@ export class BotManager {
   async copyOwnerFromBot(fromBotId: string, toBotId: string): Promise<void> {
     await this.store.load()
     await this.serializeGuard(async () => {
-      if (fromBotId === toBotId) throw new Error('不能从当前机器人自身复用 Owner')
+      if (fromBotId === toBotId) throw new Error(tr('Choose another bot to copy the owner from', '不能从当前机器人自身复用 Owner'))
       const fromBot = this.store.getBot(fromBotId), toBot = this.store.getBot(toBotId)
-      if (!fromBot || !toBot) throw new Error('指定的机器人不存在')
-      if (fromBot.domain !== toBot.domain) throw new Error('跨区域（Feishu / Lark）机器人不能复用 Owner 身份')
+      if (!fromBot || !toBot) throw new Error(tr('Bot not found', '指定的机器人不存在'))
+      if (fromBot.domain !== toBot.domain) throw new Error(tr('Owners cannot be shared between Feishu and Lark', '跨区域（Feishu / Lark）机器人不能复用 Owner 身份'))
       const src = this.store.getOwnerState(fromBotId)
-      if (!src.ownerOpenId) throw new Error('源机器人尚未完成 Owner 认主')
-      if (!src.ownerUnionId) throw new Error(`源机器人（${fromBot.name}）尚未同步 union_id，请先私聊源机器人一条消息后再复用。`)
+      if (!src.ownerOpenId) throw new Error(tr('Pair the source bot first', '源机器人尚未完成 Owner 认主'))
+      if (!src.ownerUnionId) throw new Error(tr('Send a DM to {0} to sync its union_id, then try again.', '源机器人（{0}）尚未同步 union_id，请先私聊源机器人一条消息后再复用。', fromBot.name))
       await this.store.saveOwnerState(toBotId, {
         expectedOwnerUnionId: src.ownerUnionId, ...(src.ownerName ? { ownerName: src.ownerName } : {}),
         expectedOwnerAppId: toBot.appId, expectedOwnerSetAt: this.now(), copiedFromBotId: fromBotId
@@ -630,7 +631,7 @@ export class BotManager {
   async getConversation(requestId: string): Promise<ConversationDetail> {
     await this.store.load()
     const rec = this.store.getRequest(requestId)
-    if (!rec) throw new Error(`请求记录不存在: ${requestId}`)
+    if (!rec) throw new Error(tr('Request not found: {0}', '请求记录不存在: {0}', requestId))
     const botNameById = new Map(this.store.listBots().map((b) => [b.id, b.name]))
     const all = this.store.listAllRequests()
     const rootId = rec.rootRequestId ?? rec.requestId
@@ -647,11 +648,11 @@ export class BotManager {
 
   async getLocalContext(requestId: string): Promise<LocalSessionContext> {
     if (!this.usageTracker || !this.isUsageAttributionEnabled()) {
-      return { source: 'none', messages: [], reason: '本地用量归因已关闭，未读取本地会话' }
+      return { source: 'none', messages: [], reason: tr('Usage attribution is off. Local sessions are unavailable.', '本地用量归因已关闭，未读取本地会话') }
     }
     await this.store.load()
     const sessionId = this.store.getRequest(requestId)?.usage?.nodes?.find((n) => n.role === 'primary')?.sessionId
-    if (!sessionId) return { source: 'none', messages: [], reason: '尚未定位到对应的 Orca 会话，可先点「补算」' }
+    if (!sessionId) return { source: 'none', messages: [], reason: tr('Orca session not found. Try Recalculate.', '尚未定位到对应的 Orca 会话，可先点「补算」') }
     return this.usageTracker.readSessionContext(sessionId, requestId)
   }
 

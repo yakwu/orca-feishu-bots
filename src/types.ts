@@ -1,5 +1,6 @@
 // Core domain types shared between the worker, core modules, and declarative panel.
 // Must remain pure TypeScript with no Node.js built-ins so src/panel/ can import it safely.
+import { tr, type Language } from './i18n'
 
 export const FEISHU_OPEN_DOMAIN = 'https://open.feishu.cn'
 export const LARK_OPEN_DOMAIN = 'https://open.larksuite.com'
@@ -8,7 +9,7 @@ export type FeishuChatType = 'p2p' | 'group'
 export type GroupReplyMode = 'in-place' | 'owner-dm'
 export type GroupTriggerPolicy = 'owner-only' | 'allowed-members' | 'all-members'
 export type SenderRole = 'owner' | 'member'
-export const senderRoleLabel = (role?: SenderRole): string => role === 'member' ? '群成员' : 'Owner'
+export const senderRoleLabel = (role?: SenderRole): string => role === 'member' ? tr('Group member', '群成员') : 'Owner'
 export type BotSessionMode = 'chat' | 'new'
 export const DEFAULT_SESSION_MODE: BotSessionMode = 'chat'
 export type ConnectionState = 'offline' | 'connecting' | 'connected' | 'error'
@@ -22,6 +23,7 @@ export const MIN_GROUP_RELAY_MAX_ROUNDS = 1
 export const HARD_MAX_GROUP_RELAY_ROUNDS = 5
 
 export interface GlobalSettings {
+  language?: Language
   callbackPort: number
   requestTimeoutSec: number
   autoConnect: boolean
@@ -31,6 +33,7 @@ export interface GlobalSettings {
 }
 
 export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
+  language: 'en',
   callbackPort: 0,
   requestTimeoutSec: 600,
   autoConnect: true,

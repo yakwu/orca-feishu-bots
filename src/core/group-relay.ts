@@ -1,5 +1,6 @@
 // Controlled internal group multi-bot relay: eligibility, security & anti-loop validation,
 // and cache-friendly relay context/handoff prompt builders. Pure module (zero Node built-ins).
+import { tr } from '../i18n'
 import { truncateRunes } from '../feishu/cards'
 import {
   DEFAULT_GROUP_RELAY_MAX_ROUNDS,
@@ -19,7 +20,7 @@ const MAX_ROOT_PROMPT_RUNES = 400
 export const PREV_ANSWER_INLINE_MAX_RUNES = 400
 export const PREV_ANSWER_SUMMARY_RUNES = 300
 const MAX_HANDOFF_TASK_RUNES = 400
-const DEFAULT_HANDOFF_TASK = '请基于上一位机器人的群聊回复继续接力处理。'
+const defaultHandoffTask = () => tr('Continue from the previous bot’s group reply.', '请基于上一位机器人的群聊回复继续接力处理。')
 const MULTI_TARGET_SEPARATOR_RE = /[,，;；、\r\n]/
 const LINE_BREAKS_RE = /\r\n|[\r\u0085\u000b\u000c\u2028\u2029]/g
 
@@ -145,27 +146,27 @@ export function validateGroupRelayRequest(params: {
   const { sourceRecord, sourceBot, sourceOwnerState, rawTo, settings, env } = params
 
   if (!isGroupRelayEnabled(settings)) {
-    return { ok: false, code: 'relay_disabled', message: '群聊多机器人接力已在插件设置中关闭。' }
+    return { ok: false, code: 'relay_disabled', message: tr('Group relay is off in plugin settings.', '群聊多机器人接力已在插件设置中关闭。') }
   }
   if (sourceRecord.chatType !== 'group') {
-    return { ok: false, code: 'relay_group_only', message: '内部接力仅支持群聊会话，私聊不会触发接力。' }
+    return { ok: false, code: 'relay_group_only', message: tr('Relay is available only in group chats.', '内部接力仅支持群聊会话，私聊不会触发接力。') }
   }
   if (sourceRecord.ownerDm || sourceBot.groupReplyMode === 'owner-dm') {
-    return { ok: false, code: 'relay_owner_dm_blocked', message: '当前机器人处于 Owner 私聊回复模式，不支持群聊公开接力。' }
+    return { ok: false, code: 'relay_owner_dm_blocked', message: tr('This bot replies privately to the owner and cannot relay in a group.', '当前机器人处于 Owner 私聊回复模式，不支持群聊公开接力。') }
   }
   if (sourceRecord.relayToRequestId) {
-    return { ok: false, code: 'relay_fanout_blocked', message: '该请求已触发过一次接力转交，单次回复最多只能转交 1 个目标机器人。' }
+    return { ok: false, code: 'relay_fanout_blocked', message: tr('This request has already been handed off. Each reply can reach one bot.', '该请求已触发过一次接力转交，单次回复最多只能转交 1 个目标机器人。') }
   }
   if (typeof rawTo !== 'string') {
-    return { ok: false, code: 'relay_fanout_blocked', message: '单次回复最多只能转交 1 个目标机器人（to 必须是单个机器人名称字符串）。' }
+    return { ok: false, code: 'relay_fanout_blocked', message: tr('Specify one bot name as a string in to.', '单次回复最多只能转交 1 个目标机器人（to 必须是单个机器人名称字符串）。') }
   }
   const cleanTo = normalizeTargetToken(rawTo)
   if (!cleanTo) {
-    return { ok: false, code: 'relay_invalid_target', message: '转交目标机器人名称不能为空。' }
+    return { ok: false, code: 'relay_invalid_target', message: tr('Enter a target bot name.', '转交目标机器人名称不能为空。') }
   }
   const exactBotMatch = env.bots.some((b) => matchesBotIdentifier(b, cleanTo))
   if (MULTI_TARGET_SEPARATOR_RE.test(cleanTo) && !exactBotMatch) {
-    return { ok: false, code: 'relay_fanout_blocked', message: '单次回复最多只能转交 1 个目标机器人，请勿同时指定多个目标。' }
+    return { ok: false, code: 'relay_fanout_blocked', message: tr('Choose a single bot for this handoff.', '单次回复最多只能转交 1 个目标机器人，请勿同时指定多个目标。') }
   }
 
   // Re-verify origin authorization: only Owner-initiated / Owner-authorized group requests may spawn relays.
@@ -175,7 +176,7 @@ export function validateGroupRelayRequest(params: {
     sourceRecord.senderOpenId !== sourceOwnerState.ownerOpenId ||
     !splitAllowedChatIds(sourceBot.allowedChatIds).includes(sourceRecord.chatId)
   ) {
-    return { ok: false, code: 'relay_unauthorized', message: '当前请求的来源权限校验未通过，已拦截群聊接力。' }
+    return { ok: false, code: 'relay_unauthorized', message: tr('Relay blocked. The source request failed authorization.', '当前请求的来源权限校验未通过，已拦截群聊接力。') }
   }
 
   const maxRounds = resolveGroupRelayMaxRounds(settings)
@@ -185,7 +186,7 @@ export function validateGroupRelayRequest(params: {
     return {
       ok: false,
       code: 'relay_max_rounds',
-      message: `已达到群聊接力最大轮次上限（${currentDepth}/${maxRounds}），停止继续转交。`
+      message: tr('Relay limit reached ({0}/{1}).', '已达到群聊接力最大轮次上限（{0}/{1}），停止继续转交。', currentDepth, maxRounds)
     }
   }
 
@@ -193,17 +194,17 @@ export function validateGroupRelayRequest(params: {
     return {
       ok: false,
       code: 'self_relay_forbidden',
-      message: `禁止自转交：不能将接力任务转交给当前机器人（${sourceBot.name}）自身。`
+      message: tr('{0} cannot hand off to itself.', '禁止自转交：不能将接力任务转交给当前机器人（{0}）自身。', sourceBot.name)
     }
   }
 
   const otherBots = env.bots.filter((b) => b.id !== sourceBot.id)
   const matches = resolveTargetBot(otherBots, cleanTo)
   if (matches.length === 0) {
-    return { ok: false, code: 'relay_target_not_found', message: `未找到名为「${cleanTo}」的已配置机器人。` }
+    return { ok: false, code: 'relay_target_not_found', message: tr('No bot named “{0}” found.', '未找到名为「{0}」的已配置机器人。', cleanTo) }
   }
   if (matches.length > 1) {
-    return { ok: false, code: 'relay_target_ambiguous', message: `目标「${cleanTo}」匹配到多个机器人，请使用更明确的名称。` }
+    return { ok: false, code: 'relay_target_ambiguous', message: tr('Multiple bots match “{0}”. Use a more specific name.', '目标「{0}」匹配到多个机器人，请使用更明确的名称。', cleanTo) }
   }
 
   const targetBot = matches[0]
@@ -211,14 +212,14 @@ export function validateGroupRelayRequest(params: {
     return {
       ok: false,
       code: 'self_relay_forbidden',
-      message: `禁止自转交：目标机器人（${targetBot.name}）与当前机器人共享同一飞书应用。`
+      message: tr('{0} uses the same Feishu app as the current bot.', '禁止自转交：目标机器人（{0}）与当前机器人共享同一飞书应用。', targetBot.name)
     }
   }
   if (targetBot.domain !== sourceBot.domain) {
     return {
       ok: false,
       code: 'relay_target_ineligible',
-      message: `目标机器人（${targetBot.name}）属于不同开放平台区域，无法在同一群聊接力。`
+      message: tr('{0} is in a different region.', '目标机器人（{0}）属于不同开放平台区域，无法在同一群聊接力。', targetBot.name)
     }
   }
   const targetOwnerState = env.getOwnerState(targetBot.id)
@@ -226,35 +227,35 @@ export function validateGroupRelayRequest(params: {
     return {
       ok: false,
       code: 'relay_target_ineligible',
-      message: `目标机器人（${targetBot.name}）尚未完成 Owner 认主，无法接力。`
+      message: tr('Pair {0} with an owner first.', '目标机器人（{0}）尚未完成 Owner 认主，无法接力。', targetBot.name)
     }
   }
   if (!ownersCompatible(sourceOwnerState, targetOwnerState)) {
     return {
       ok: false,
       code: 'relay_target_ineligible',
-      message: `目标机器人（${targetBot.name}）绑定的 Owner 身份与当前机器人不一致，已拦截接力。`
+      message: tr('{0} has a different owner.', '目标机器人（{0}）绑定的 Owner 身份与当前机器人不一致，已拦截接力。', targetBot.name)
     }
   }
   if (!splitAllowedChatIds(targetBot.allowedChatIds).includes(sourceRecord.chatId)) {
     return {
       ok: false,
       code: 'relay_target_ineligible',
-      message: `目标机器人（${targetBot.name}）未将该群加入白名单，无法接力。`
+      message: tr('This group is outside the allowlist for {0}.', '目标机器人（{0}）未将该群加入白名单，无法接力。', targetBot.name)
     }
   }
   if (targetBot.groupReplyMode === 'owner-dm') {
     return {
       ok: false,
       code: 'relay_target_ineligible',
-      message: `目标机器人（${targetBot.name}）处于 Owner 私聊回复模式，不支持群聊公开接力。`
+      message: tr('{0} replies privately to the owner and cannot relay in a group.', '目标机器人（{0}）处于 Owner 私聊回复模式，不支持群聊公开接力。', targetBot.name)
     }
   }
   if (!env.isBotOnline(targetBot.id)) {
     return {
       ok: false,
       code: 'relay_target_offline',
-      message: `目标机器人（${targetBot.name}）当前未启用或未连接，无法接力。`
+      message: tr('{0} is disabled or offline.', '目标机器人（{0}）当前未启用或未连接，无法接力。', targetBot.name)
     }
   }
   const { defaultRoute } = resolveBotRoutes(targetBot)
@@ -262,7 +263,7 @@ export function validateGroupRelayRequest(params: {
     return {
       ok: false,
       code: 'relay_target_no_webhook',
-      message: `目标机器人（${targetBot.name}）未配置有效的 Orca Webhook URL，无法接力。`
+      message: tr('Configure a valid Orca webhook URL for {0}.', '目标机器人（{0}）未配置有效的 Orca Webhook URL，无法接力。', targetBot.name)
     }
   }
 
@@ -304,12 +305,12 @@ export function buildRelayHandoffPrompt(params: {
   const prev = neutralizeRelayText(params.previousAnswer.trim())
   const prevRunes = Array.from(prev).length
   const cleanPrev = !prev
-    ? '（上一位机器人已完成回复）'
+    ? tr('(Previous bot finished replying)', '（上一位机器人已完成回复）')
     : prevRunes <= PREV_ANSWER_INLINE_MAX_RUNES
       ? prev
       : `${truncateRunes(prev, PREV_ANSWER_SUMMARY_RUNES)}\n[RefContext: previous reply ~${prevRunes} runes; call feishu(op="ctx", id="${params.previousRequestId}") for full text if needed]`
   sections.push(`[Previous reply from ${params.fromBotName}]\n${cleanPrev}`)
-  const cleanTask = truncateRunes((params.handoffTask ?? '').trim() || DEFAULT_HANDOFF_TASK, MAX_HANDOFF_TASK_RUNES)
+  const cleanTask = truncateRunes((params.handoffTask ?? '').trim() || defaultHandoffTask(), MAX_HANDOFF_TASK_RUNES)
   sections.push(`[Handoff task from ${params.fromBotName}]\n${cleanTask}`)
   return sections.join('\n\n')
 }
@@ -382,5 +383,5 @@ export function formatRelayCardNote(record: Pick<BridgeRequestRecord, 'relayDept
     ? record.relayChain.join(' → ')
     : `${record.relayFromBotName ?? 'Bot'} → ${record.targetBot}`
   const maxPart = record.relayMaxRounds ? `${record.relayDepth}/${record.relayMaxRounds}` : String(record.relayDepth)
-  return `群聊接力 · ${chain}（第 ${maxPart} 轮）`
+  return tr('Group relay · {0} (round {1})', '群聊接力 · {0}（第 {1} 轮）', chain, maxPart)
 }

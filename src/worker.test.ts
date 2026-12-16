@@ -736,7 +736,7 @@ describe('worker activation, RPCs, commands, and registration', () => {
       // Fallback-scan attribution has no Orca session id, so local context degrades with a reason.
       const ctx = await worker.request('conversation.localContext', { requestId: dispatchedRequestId })
       assert.equal(ctx.source, 'none')
-      assert.match(ctx.reason ?? '', /补算/)
+      assert.match(ctx.reason ?? '', /Recalculate/)
 
       const queried = await worker.request('requests.query', { keyword: 'token usage' })
       assert.equal(queried.total, 1)
@@ -788,6 +788,22 @@ describe('worker activation, RPCs, commands, and registration', () => {
     assert.equal(missing.opened, false)
     assert.equal(host.callsOf('workspace.open').length, 1)
     assert.deepEqual(worker.refusals, [])
+  })
+
+  test('uses English for legacy settings and applies the selected language to commands and snapshots', async () => {
+    assert.equal(workerModule.parseGlobalSettings({}).language, 'en')
+    assert.equal(workerModule.parseGlobalSettings({ language: 'invalid' }).language, 'en')
+    assert.equal(workerModule.parseGlobalSettings({ language: 'zh-CN' }).language, 'zh-CN')
+    workerModule.setWorkerTestOverrides({ runtimeFilePath: null })
+    const host = mockHost({
+      capabilities: ['storage:own', 'secrets:own', 'settings:own', 'notifications:show'],
+      settings: { language: 'zh-CN', autoConnect: false }
+    })
+    worker = await mountWorker(workerModule, { host })
+    const snapshot = await worker.request('bridge.getSnapshot')
+    assert.equal(snapshot.settings.language, 'zh-CN')
+    assert.equal(snapshot.settings.autoConnect, false)
+    assert.equal(await worker.command('feishu-bots.generate-pairing-code'), '尚未配置飞书机器人。')
   })
 
   test('enforces enableUsageAttribution default=true, blocks local scans when false, and toggles cleanly at runtime', async () => {

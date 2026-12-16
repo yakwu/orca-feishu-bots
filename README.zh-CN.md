@@ -4,9 +4,9 @@
 
 原生多飞书/Lark 机器人桥接插件，将多个飞书自建机器人通过零依赖持久 WebSocket 长连接桥接到本机 [Orca](https://github.com/stablyai/orca) Bots。
 
-<a href="https://yakwu.github.io/orca-feishu-bots/orca-feishu-bots-zh-CN.mp4"><img src="./assets/demo-zh-CN.jpg" width="720" alt="开发将任务转交给编辑，编辑把发版说明发回飞书群"></a>
+<a href="https://yakwu.github.io/orca-feishu-bots/orca-feishu-bots-v2-zh-CN.mp4"><img src="./assets/demo-zh-CN.jpg" width="720" alt="影像团队在飞书群里与巡检、开发、测试三个机器人协作，复测原图导出"></a>
 
-[观看中文演示（44 秒）](https://yakwu.github.io/orca-feishu-bots/orca-feishu-bots-zh-CN.mp4)
+[观看《发布前的最后 15 分钟》（55 秒）](https://yakwu.github.io/orca-feishu-bots/orca-feishu-bots-v2-zh-CN.mp4)
 
 > **致谢与许可**：本项目采用 [MIT License](./LICENSE) 开源。核心飞书长连接协议、Owner 认主与安全隔离、本地回调及 MCP 桥接思路参考自 [`aliuda/orca-lark-bot`](https://github.com/aliuda/orca-lark-bot)（MIT License），并在此基础上以原生多机器人（Multi-Bot First）与精简模块化架构全新重构。
 

@@ -9,7 +9,8 @@ export const LARK_ACCOUNTS_BASE = 'https://accounts.larksuite.com'
 export const APP_REGISTRATION_PATH = '/oauth/v1/app/registration'
 export const MINIMAL_TENANT_SCOPES: readonly string[] = [
   'im:message', 'im:message:send_as_bot', 'im:message.p2p_msg:readonly',
-  'im:message.group_at_msg:readonly', 'im:message.reactions:write_only', 'im:resource'
+  'im:message.group_at_msg:readonly', 'im:message.reactions:write_only', 'im:resource',
+  'contact:contact.base:readonly', 'contact:user.base:readonly'
 ]
 export const REQUIRED_TENANT_EVENTS: readonly string[] = ['im.message.receive_v1']
 

@@ -274,9 +274,11 @@ describe('FeishuWsClient long connection, ACK & reconnect', () => {
   })
 
   test('sender lookup falls back on deadline and network exceptions', async () => {
+    const logs: string[] = []
     let aborted = false
     let calls = 0
     const api = new FeishuOpenApiClient({
+      botId: 'bot1', log: msg => logs.push(msg),
       appId: 'mock', appSecret: 'mock', domain: 'https://feishu.invalid',
       fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
         if (String(input).includes('tenant_access_token')) return Response.json({ code: 0, tenant_access_token: 'token' })
@@ -295,6 +297,37 @@ describe('FeishuWsClient long connection, ACK & reconnect', () => {
     assert.equal(aborted, true)
     assert.equal(await api.resolveSenderName('ou_error'), undefined)
     assert.equal(calls, 2)
+    assert.deepEqual(logs, [
+      '[warn] sender lookup botId=bot1 open_id=ou…ow timeout',
+      '[warn] sender lookup botId=bot1 open_id=ou…or request_failed'
+    ])
+  })
+
+  test('sender lookup logs only masked identifiers and safe reasons once per failed lookup', async () => {
+    const logs: string[] = []
+    const responses = [
+      Response.json({ code: 99991672, msg: 'secret token ou_private1234' }, { status: 403 }),
+      Response.json({ msg: 'secret token' }, { status: 503 }),
+      Response.json({ code: 0, data: { user: {} } }),
+      Response.json({ code: 0, data: { user: { name: '小安' } } })
+    ]
+    const api = new FeishuWsClient({
+      botId: 'bot1', appId: 'mock', appSecret: 'secret', domain: 'https://feishu.invalid',
+      log: msg => logs.push(msg),
+      fetchImpl: (async (input: RequestInfo | URL) => {
+        if (String(input).includes('tenant_access_token')) return Response.json({ code: 0, tenant_access_token: 'token' })
+        return responses.shift()!
+      }) as typeof fetch
+    })
+    for (const id of ['ou_private1234', 'ou_private1234', 'ou_private5678', 'ou_private9012']) {
+      assert.equal(await api.resolveSenderName(id), undefined)
+    }
+    assert.equal(await api.resolveSenderName('ou_ann'), '小安')
+    assert.deepEqual(logs, [
+      '[warn] sender lookup botId=bot1 open_id=ou_pr…1234 code=99991672',
+      '[warn] sender lookup botId=bot1 open_id=ou_pr…5678 http=503',
+      '[warn] sender lookup botId=bot1 open_id=ou_pr…9012 missing_name'
+    ])
   })
 
   test('sender lookup deduplicates concurrent reads, expires and briefly caches missing permissions', async () => {
@@ -408,10 +441,13 @@ describe('FeishuWsClient long connection, ACK & reconnect', () => {
 })
 
 describe('AppRegistrationClient one-click OAuth 2.0 Device Grant', () => {
-  test('encodes minimal addons with preset:false and 6 scopes, switches to Lark domain, and redacts secrets', async () => {
+  test('encodes IM and contact tenant scopes, switches to Lark domain, and redacts secrets', async () => {
     const addons = buildMinimalAddons()
     assert.equal(addons.preset, false)
-    assert.equal(addons.scopes?.tenant.length, 6)
+    assert.equal(addons.scopes?.tenant.length, 8)
+    assert.deepEqual(addons.scopes?.user, [])
+    assert.ok(addons.scopes?.tenant.includes('contact:contact.base:readonly'))
+    assert.ok(addons.scopes?.tenant.includes('contact:user.base:readonly'))
     assert.ok(addons.scopes?.tenant.includes('im:resource'))
     assert.deepEqual(addons.scopes?.tenant, [...MINIMAL_TENANT_SCOPES])
     assert.deepEqual(addons.events?.items.tenant, [...REQUIRED_TENANT_EVENTS])

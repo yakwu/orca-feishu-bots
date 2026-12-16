@@ -1365,7 +1365,12 @@ describe('PBT Suite (P1–P11): 15 Historical Bugs + 10 Audit Counterexamples', 
 
         if (res.requestId) {
           const rec = r.store.getRequest(res.requestId)
-          if (dispatchMode === 'fail_after_progress') {
+          if (res.reason === 'queued') {
+            assert.equal(rec?.status, 'received')
+            assert.ok(rec?.queued)
+            assert.equal(r.manager.hasActiveTimer(res.requestId), true)
+            assert.ok(!r.dispatchedPayloads.some(payload => payload.request_id === res.requestId))
+          } else if (dispatchMode === 'fail_after_progress') {
             assert.equal(res.reason, 'dispatched')
             assert.equal(rec?.status, 'dispatched')
             assert.equal(r.manager.hasActiveTimer(res.requestId), true)

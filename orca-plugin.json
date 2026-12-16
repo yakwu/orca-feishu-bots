@@ -85,6 +85,15 @@
         "maximum": 3600
       },
       {
+        "key": "maxConcurrentPerBot",
+        "title": "Concurrent requests per Bot / 每个 Bot 的并发上限",
+        "description": "Run one request per conversation. / 同一会话按顺序处理。",
+        "type": "integer",
+        "default": 3,
+        "minimum": 1,
+        "maximum": 16
+      },
+      {
         "key": "autoConnect",
         "title": "Auto Connect on Startup",
         "description": "Automatically connect enabled Feishu bots when the plugin starts.",

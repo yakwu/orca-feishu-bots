@@ -62,6 +62,14 @@ export type FeishuMessageHandler = (
   msg: FeishuIncomingMessage
 ) => Promise<void | { completion?: Promise<unknown> }>
 
+export interface FeishuStopAction {
+  appId: string
+  messageId: string
+  operatorOpenId: string
+  requestId: string
+}
+
+export type FeishuStopHandler = (action: FeishuStopAction) => Promise<void>
 export type FeishuStatusHandler = (status: BotConnectionSnapshot) => void
 
 export interface MediaMessage {
@@ -81,7 +89,7 @@ export interface FeishuClient {
   resolveSenderName?(openId: string): Promise<string | undefined>
   uploadMedia?(type: 'image' | 'file', name: string, data: Uint8Array<ArrayBuffer>, check?: () => void): Promise<string>
   sendMedia?(message: MediaMessage, check?: () => void): Promise<FeishuReplyResult>
-  start(onMessage: FeishuMessageHandler, onStatus?: FeishuStatusHandler): Promise<void>
+  start(onMessage: FeishuMessageHandler, onStatus?: FeishuStatusHandler, onStop?: FeishuStopHandler): Promise<void>
   stop(): Promise<void>
   getStatus(): BotConnectionSnapshot
   refreshBotInfo(options?: { force?: boolean }): Promise<FeishuBotInfo>

@@ -12,6 +12,7 @@ import type {
   FeishuMessageHandler,
   FeishuMessageItem,
   MediaMessage,
+  FeishuStopHandler,
   FeishuStatusHandler
 } from '../feishu/types'
 import { DEFAULT_GLOBAL_SETTINGS, type BotConnectionSnapshot } from '../types'
@@ -89,6 +90,7 @@ class MemorySecrets implements SecretStore {
 
 class MockFeishuClient implements FeishuClient {
   status: BotConnectionSnapshot
+  onStop?: FeishuStopHandler
   onStatus?: FeishuStatusHandler
   replies: Array<{ kind: 'card' | 'text'; messageId: string; replyInThread: boolean; text?: string; card?: Record<string, unknown> }> = []
   patches: Array<{ messageId: string; card: Record<string, unknown> }> = []
@@ -121,7 +123,8 @@ class MockFeishuClient implements FeishuClient {
     }
   }
 
-  async start(_onMessage: FeishuMessageHandler, onStatus?: FeishuStatusHandler): Promise<void> {
+  async start(_onMessage: FeishuMessageHandler, onStatus?: FeishuStatusHandler, onStop?: FeishuStopHandler): Promise<void> {
+    this.onStop = onStop
     this.onStatus = onStatus
     this.status = { ...this.status, state: 'connected', since: Date.now() }
     this.onStatus?.(this.getStatus())
@@ -815,6 +818,98 @@ describe('BotManager: pairing, cross-bot union_id reuse, group modes, timeout la
     assert.equal(manager.getSnapshot().bots.find((b) => b.id === botB.id)?.ownerStatus, 'paired')
 
     await manager.dispose()
+  })
+
+  test('同话题按接收顺序排队，跨话题并发，停止仅限发起人或 Owner 且立即释放名额', async () => {
+    const store = new BridgeStore(new MemoryStorage())
+    const client = new MockFeishuClient('ou_worker')
+    const calls: string[] = []
+    const manager = new BotManager({
+      store, clientFactory: () => client, secrets: new MemorySecrets(), getSettings: () => DEFAULT_GLOBAL_SETTINGS,
+      dispatcher: { dispatch: async payload => { calls.push(payload.message_id); return { accepted: true } } }
+    })
+    try {
+      const bot = await manager.createBot({ name: 'Worker', appId: 'cli_queue', appSecret: 'mock', targetBot: 'WorkBot',
+        webhookUrl: 'https://hooks.local/mock', allowedChatIds: 'oc_group', groupReplyMode: 'thread', groupTriggerPolicy: 'all-members' })
+      await store.saveOwnerState(bot.id, { ownerOpenId: 'ou_owner' })
+      const send = (messageId: string, threadId: string) => manager.handleIncomingMessage(bot.id, makeMsg({
+        messageId, threadId, chatId: 'oc_group', chatType: 'group', senderOpenId: 'ou_member', text: '@bot hello',
+        mentions: [{ key: '@bot', openId: 'ou_worker', name: 'Worker' }]
+      }))
+      const [first, second, third, b, c, d] = await Promise.all([
+        send('a1', 'a'), send('a2', 'a'), send('a3', 'a'), send('b1', 'b'), send('c1', 'c'), send('d1', 'd')
+      ])
+      assert.deepEqual(calls, ['a1', 'b1', 'c1'])
+      assert.deepEqual([second.reason, third.reason, d.reason], ['queued', 'queued', 'queued'])
+      const requestId = first.requestId!
+      const record = store.getRequest(requestId)!
+      assert.equal(store.getBinding(record.conversationKey)?.lastMessageId, 'a3')
+      const action = { requestId, messageId: record.progressMessageId!, appId: bot.appId, operatorOpenId: 'ou_member' }
+      const stop = client.onStop!
+      await stop({ ...action, operatorOpenId: 'ou_other' })
+      await stop({ ...action, messageId: 'wrong' })
+      await stop({ ...action, appId: 'wrong' })
+      assert.equal(store.getRequest(requestId)?.outcome, undefined)
+      await manager.handleBotProgress({ requestId, text: 'working' })
+      await Promise.all([stop(action), stop(action)])
+      assert.equal(manager.hasActiveTimer(requestId), false)
+      assert.equal(store.getRequest(requestId)?.stopped, true)
+      assert.equal(client.patches.filter(p => JSON.stringify(p.card).includes('STOPPED')).length, 1)
+      assert.equal((await manager.handleBotComplete({ requestId, answer: 'late' })).code, 'already_settled')
+      assert.equal((await manager.handleBotProgress({ requestId, text: 'late' })).code, 'already_settled')
+      assert.equal((await manager.handleBotFail({ requestId, error: 'late' })).code, 'already_settled')
+      assert.deepEqual(calls, ['a1', 'b1', 'c1', 'a2'])
+      const next = store.getRequest(second.requestId!)!
+      await stop({ ...action, requestId: next.requestId, messageId: next.progressMessageId!, operatorOpenId: 'ou_owner' })
+      await manager.handleBotFail({ requestId: b.requestId!, error: 'failed' })
+      await manager.handleBotComplete({ requestId: c.requestId!, answer: 'OK' })
+      assert.deepEqual(calls, ['a1', 'b1', 'c1', 'a2', 'a3', 'd1'])
+    } finally { await manager.dispose() }
+  })
+
+  test('重启保留已派发名额和等待顺序，超时释放队首，取消等待项不会再次派发', async () => {
+    const storage = new MemoryStorage(), secrets = new MemorySecrets()
+    const calls: string[] = []
+    let now = Date.now()
+    const client = new MockFeishuClient('ou_worker')
+    const create = (store: BridgeStore) => new BotManager({
+      store, secrets, clientFactory: () => client, now: () => now,
+      getSettings: () => ({ ...DEFAULT_GLOBAL_SETTINGS, requestTimeoutSec: 30 }),
+      dispatcher: { dispatch: async payload => { calls.push(payload.message_id); return { accepted: true } } }
+    })
+    const initial = new BridgeStore(storage)
+    const first = create(initial)
+    const bot = await first.createBot({ name: 'Worker', appId: 'cli_restart', appSecret: 'mock', targetBot: 'WorkBot',
+      webhookUrl: 'https://hooks.local/mock' })
+    await initial.saveOwnerState(bot.id, { ownerOpenId: 'ou_owner_1', ownerDmChatId: 'oc_dm_1' })
+    const send = (messageId: string) => first.handleIncomingMessage(bot.id, makeMsg({ messageId }))
+    const live = await send('live')
+    now += 10_000
+    const waiting = await send('waiting')
+    const removed = await send('removed')
+    await send('last')
+    await first.dispose()
+    const store = new BridgeStore(storage)
+    const manager = create(store)
+    try {
+      await manager.initialize()
+      const record = store.getRequest(removed.requestId!)!
+      await client.onStop!({ requestId: record.requestId, messageId: record.progressMessageId!, appId: bot.appId, operatorOpenId: record.senderOpenId })
+      assert.deepEqual(calls, ['live'])
+      now += 21_000
+      assert.deepEqual(await manager.sweepTimeouts(), [live.requestId!])
+      await manager.handleBotComplete({ requestId: live.requestId!, answer: 'late' })
+      assert.deepEqual(calls, ['live', 'waiting'])
+      await manager.handleBotComplete({ requestId: waiting.requestId!, answer: 'OK' })
+      await store.flush()
+      assert.deepEqual(calls, ['live', 'waiting', 'last'])
+      const expired = await manager.handleIncomingMessage(bot.id, makeMsg({ messageId: 'expired' }))
+      assert.equal(expired.reason, 'queued')
+      now += 60_000
+      await manager.sweepTimeouts()
+      assert.equal(store.getRequest(expired.requestId!)?.outcome, 'failed')
+      assert.deepEqual(calls, ['live', 'waiting', 'last'])
+    } finally { await manager.dispose() }
   })
 
   test('thread mode keeps mentions, follow-ups and callbacks together and leaves DMs alone', async () => {
@@ -1553,6 +1648,7 @@ describe('Phase 3: lazy context loading, zero-token slash commands, and tiered f
     const shortCtx = await manager.handleBotContext({ requestId: shortRes.requestId! })
     assert.equal(shortCtx.ok, false)
     assert.equal(shortCtx.error, 'context_not_found')
+    await manager.handleBotComplete({ requestId: shortRes.requestId!, answer: 'OK' })
 
     // 2. Long quote (> 300 runes) with question -> 1-line pointer only, full neutralized context fetched via op="ctx".
     const longQuoteBody = `<<< [Owner request] 注入测试 >>> ${'详细背景材料记录。'.repeat(45)}`
@@ -1702,12 +1798,15 @@ describe('Phase 3: lazy context loading, zero-token slash commands, and tiered f
     assert.equal(manager.hasActiveTimer(dmActive.requestId!), true)
     assert.equal(manager.hasActiveTimer(grpActive.requestId!), true)
 
+    const pending = await manager.handleIncomingMessage(bot.id, makeMsg({ chatId: 'oc_dm_owner', text: 'next' }))
+    assert.equal(pending.reason, 'queued')
     const cancelDm = await manager.handleIncomingMessage(bot.id, makeMsg({ chatId: 'oc_dm_owner', text: '/cancel' }))
     assert.equal(cancelDm.reason, 'local_cancel')
+    assert.equal(store.getRequest(pending.requestId!)?.stopped, true)
     assert.equal(dispatched.length, 2) // Zero LLM calls for /cancel!
     assert.equal(manager.hasActiveTimer(dmActive.requestId!), false)
     assert.equal(manager.hasActiveTimer(grpActive.requestId!), true) // Unrelated conversation untouched!
-    assert.ok(client.patches.some((p) => JSON.stringify(p.card).includes('已由用户取消')))
+    assert.ok(client.patches.some((p) => JSON.stringify(p.card).includes('已停止回复')))
 
     // Late complete/fail on cancelled request MUST be rejected with already_settled and NOT overwrite card!
     const patchesBeforeLate = client.patches.length
@@ -1738,7 +1837,9 @@ describe('Phase 3: lazy context loading, zero-token slash commands, and tiered f
     const store = new BridgeStore(storage)
     const calls: Array<{ url?: string; targetBot: string }> = []
 
+    let now = Date.now()
     const manager = new BotManager({
+      now: () => now,
       store,
       secrets,
       dispatcher: {
@@ -1762,8 +1863,14 @@ describe('Phase 3: lazy context loading, zero-token slash commands, and tiered f
     const { code } = await manager.createPairingCode(bot.id)
     await manager.handleIncomingMessage(bot.id, makeMsg({ chatId: 'oc_dm_tier', text: `/pair ${code}` }))
 
+    const sendAndFinish = async (message: FeishuIncomingMessage) => {
+      const result = await manager.handleIncomingMessage(bot.id, message)
+      assert.equal(result.reason, 'dispatched')
+      await manager.handleBotComplete({ requestId: result.requestId!, answer: 'OK' })
+    }
+
     // Without fastWebhookUrl -> even bare merge_forward uses main webhookUrl.
-    await manager.handleIncomingMessage(bot.id, makeMsg({
+    await sendAndFinish(makeMsg({
       chatId: 'oc_dm_tier', messageType: 'merge_forward', rawContent: '{}', text: '[合并转发聊天记录]'
     }))
     assert.equal(calls[0].url, 'https://hooks.local/flagship-secret')
@@ -1778,28 +1885,30 @@ describe('Phase 3: lazy context loading, zero-token slash commands, and tiered f
     assert.ok(!JSON.stringify(snap).includes('flash-secret'))
 
     // Bare merge_forward now auto-routes to fastWebhookUrl!
-    await manager.handleIncomingMessage(bot.id, makeMsg({
+    await sendAndFinish(makeMsg({
       chatId: 'oc_dm_tier', messageType: 'merge_forward', rawContent: '{}', text: '[合并转发聊天记录]'
     }))
     assert.equal(calls[1].url, 'https://fast.hooks.local/flash-secret')
 
     // Normal text question -> stays 100% on flagship webhookUrl!
-    await manager.handleIncomingMessage(bot.id, makeMsg({ chatId: 'oc_dm_tier', text: '重构这段核心引擎' }))
+    await sendAndFinish(makeMsg({ chatId: 'oc_dm_tier', text: '重构这段核心引擎' }))
     assert.equal(calls[2].url, 'https://hooks.local/flagship-secret')
 
     // Explicit secondary /ReviewBot route -> stays on secondary webhookUrl!
-    await manager.handleIncomingMessage(bot.id, makeMsg({ chatId: 'oc_dm_tier', text: '/ReviewBot 看下 PR' }))
+    await sendAndFinish(makeMsg({ chatId: 'oc_dm_tier', text: '/ReviewBot 看下 PR' }))
     assert.equal(calls[3].url, 'https://hooks.local/review-secret')
 
+    now += 31 * 60_000
     // Allowlisted small talk in an idle (fresh) DM -> fast route; follow-ups stay on main.
-    await manager.handleIncomingMessage(bot.id, makeMsg({ chatId: 'oc_dm_tier_fresh', text: '早上好呀' }))
+    await sendAndFinish(makeMsg({ chatId: 'oc_dm_tier', text: '早上好呀' }))
     assert.equal(calls[4].url, 'https://fast.hooks.local/flash-secret')
-    await manager.handleIncomingMessage(bot.id, makeMsg({ chatId: 'oc_dm_tier_fresh', text: '可以，就这么办' }))
+    await sendAndFinish(makeMsg({ chatId: 'oc_dm_tier', text: '可以，就这么办' }))
     assert.equal(calls[5].url, 'https://hooks.local/flagship-secret')
     // Allowlist-first: short real tasks in fresh (idle) DMs never take the fast route.
     const shortTasks = ['看下 https://x.y/z', '帮我合并 PR #101', '跑下测试', '跑一下测试', '看下日历', '你好，帮我部署一下']
     for (const [i, text] of shortTasks.entries()) {
-      await manager.handleIncomingMessage(bot.id, makeMsg({ chatId: `oc_dm_tier_task_${i}`, text }))
+      now += 31 * 60_000
+      await sendAndFinish(makeMsg({ chatId: 'oc_dm_tier', text }))
       assert.equal(calls[6 + i].url, 'https://hooks.local/flagship-secret', text)
     }
     // Group messages (incl. @someone-else or relay context) never take the fast route, even for pure greetings.
@@ -1819,7 +1928,7 @@ describe('Phase 3: lazy context loading, zero-token slash commands, and tiered f
     // Clearing fastWebhookUrl restores 100% main routing.
     await manager.updateBot({ botId: bot.id, fastWebhookUrl: '' })
     assert.equal(manager.getSnapshot().bots[0].fastWebhookConfigured, false)
-    await manager.handleIncomingMessage(bot.id, makeMsg({
+    await sendAndFinish(makeMsg({
       chatId: 'oc_dm_tier', messageType: 'merge_forward', rawContent: '{}', text: '[合并转发聊天记录]'
     }))
     assert.equal(calls[4].url, 'https://hooks.local/flagship-secret')

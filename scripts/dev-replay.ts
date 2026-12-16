@@ -218,7 +218,7 @@ await runScenario('8. 零 Token 本地指令 /status 与 /cancel (Phase 3)', asy
   assert.equal(cancelled.reason, 'local_cancel')
   assert.equal(dispatched.length, dispAfterLive)
   assert.equal(manager.hasActiveTimer(live.requestId!), false)
-  assert.ok(client.patches.some((p) => JSON.stringify(p.card).includes('Canceled by user')))
+  assert.ok(client.patches.some((p) => JSON.stringify(p.card).includes('Replies stopped')))
 
   const lateComp = await manager.handleBotComplete({ requestId: live.requestId!, answer: '不应覆写' })
   assert.equal(lateComp.ok, false)

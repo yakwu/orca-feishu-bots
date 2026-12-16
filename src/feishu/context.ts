@@ -211,7 +211,7 @@ async function renderQuotedTranscript(client: Pick<FeishuClient, 'getMessage'>, 
 }
 
 export async function buildMessageContext(params: {
-  client: Pick<FeishuClient, 'getMessage'>; msg: FeishuIncomingMessage; ownerOpenId?: string; timeoutMs?: number; log?: (msg: string) => void
+  client: Pick<FeishuClient, 'getMessage'>; msg: Pick<FeishuIncomingMessage, 'messageId' | 'messageType' | 'parentId'>; ownerOpenId?: string; timeoutMs?: number; log?: (msg: string) => void
 }): Promise<MessageContext> {
   const { client, msg, log } = params
   const wantQuoted = Boolean(msg.parentId), wantForwarded = msg.messageType === 'merge_forward'

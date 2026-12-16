@@ -254,6 +254,22 @@ describe('Group multi-bot controlled relay (internal handoff)', () => {
     }
   })
 
+  test('普通消息和接力共享目标 Bot 的同话题队列', async () => {
+    const fx = await createRelayFixture()
+    try {
+      const active = await fx.manager.handleIncomingMessage(fx.reviewer.id, makeGroupMsg({
+        threadId: 'omt_shared', senderOpenId: 'ou_owner_b', mentions: [{ key: '@_user_1', openId: 'ou_bot_reviewer', name: 'Reviewer' }]
+      }))
+      const source = await fx.manager.handleIncomingMessage(fx.coder.id, makeGroupMsg({ threadId: 'omt_shared' }))
+      const done = await fx.manager.handleBotComplete({ requestId: source.requestId!, answer: 'OK', relayTo: 'Reviewer' })
+      assert.equal(done.relay?.ok, true)
+      assert.equal(fx.dispatches.length, 2)
+      await fx.manager.handleBotComplete({ requestId: active.requestId!, answer: 'OK' })
+      await fx.store.flush()
+      assert.equal(fx.dispatches[2]?.payload.request_id, done.relay?.request_id)
+    } finally { await fx.manager.dispose() }
+  })
+
   test('supports multi-round group relay (Coder -> Reviewer -> Architect -> Coder), tracks chain/depth/root, and stops at max rounds', async () => {
     const fx = await createRelayFixture({ settings: { enableGroupRelay: true, groupRelayMaxRounds: 3 } })
     try {

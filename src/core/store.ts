@@ -67,6 +67,7 @@ export const toStrictJson = <T>(value: T): JsonValue => JSON.parse(JSON.stringif
 const cloneBinding = (b: ConversationBinding): ConversationBinding => ({ ...b })
 const cloneRequest = (r: BridgeRequestRecord): BridgeRequestRecord => ({
   ...r,
+  ...(r.queued ? { queued: { ...r.queued } } : {}),
   ...(r.media ? { media: structuredClone(r.media) } : {}),
   ...(r.ownerDm ? { ownerDm: { ...r.ownerDm } } : {}),
   ...(r.relayChain ? { relayChain: [...r.relayChain] } : {}),
@@ -185,6 +186,7 @@ function compactRequest(record: BridgeRequestRecord): BridgeRequestRecord {
   const relayError = preview(rawRelayError, isDeepCompact ? 120 : 240)
   return {
     ...rest,
+    ...(record.outcome || posted ? { queued: undefined } : {}),
     rawText: posted || isDeepCompact ? '' : (preview(record.rawText, CARD_TEXT_LIMITS.prompt) ?? ''),
     promptText: preview(record.promptText || record.rawText, isDeepCompact ? 40 : posted ? STORED_POSTED_TEXT_LIMIT : CARD_TEXT_LIMITS.prompt) ?? '',
     progressHistory: isDeepCompact ? [] : progressHistory,
@@ -397,6 +399,19 @@ export class BridgeStore {
     for (const r of validReqs) {
       if (r.status === 'posted') postedReqs.push(r)
       else this.indexRequestInMemory(r, !isV2Requests)
+    }
+    // 入队记录先落盘，绑定可能尚未刷盘。按持久化顺序恢复每个会话的最新锚点。
+    const latestQueued = new Map<string, BridgeRequestRecord>()
+    for (const id of this.activeRequestIds) {
+      const record = this.requestsMap.get(id)!
+      if (record.queued) latestQueued.set(record.conversationKey, record)
+    }
+    for (const record of latestQueued.values()) {
+      const binding = this.bindingsMap.get(record.conversationKey)
+      if (!binding || (binding.lastRequestId !== record.requestId && binding.updatedAt <= record.createdAt) ||
+          (binding.lastRequestId === record.requestId && record.threadId && !binding.threadId)) {
+        this.bindQueuedRequest(record)
+      }
     }
     postedReqs.sort((a, b) => (a.postedAt ?? a.createdAt) - (b.postedAt ?? b.createdAt))
     for (const r of postedReqs) this.indexRequestInMemory(r, !isV2Requests)
@@ -752,6 +767,20 @@ export class BridgeStore {
 
   bindingCount = (): number => this.bindingsMap.size
 
+  // 和入队共用写锁，旧请求的异步卡片回执不能覆盖新锚点。
+  private bindQueuedRequest(record: BridgeRequestRecord): void {
+    if (!record.queued || !record.tenantAppScope) return
+    const { conversationKey, botId, appId, tenantAppScope, chatId, chatType, targetBot } = record
+    const previous = this.bindingsMap.get(conversationKey)
+    this.applyBindingInMemory({
+      conversationKey, botId, appId, tenantAppScope, chatId, chatType, targetBot,
+      threadOrRootId: record.queued.threadOrRootId, threadId: record.threadId ?? previous?.threadId,
+      lastRequestId: record.requestId, lastMessageId: record.messageId,
+      createdAt: previous?.createdAt ?? record.createdAt, updatedAt: record.createdAt
+    })
+    this.scheduleFlush()
+  }
+
   async upsertBinding(binding: ConversationBinding): Promise<ConversationBinding> {
     return this.enqueue(async () => {
       await this.load()
@@ -815,6 +844,12 @@ export class BridgeStore {
       if (record.kind === 'notify' && record.media?.fingerprint === signature && record.updatedAt >= since) return cloneRequest(record)
     }
     return undefined
+  }
+
+  // 活跃集合以接收顺序持久化。等写入提交后再选取队首，避免读到随后回滚的终态。
+  activeRequestsInOrder(): Promise<BridgeRequestRecord[]> {
+    return this.enqueue(async () => Array.from(this.activeRequestIds, id => this.requestsMap.get(id)!)
+      .filter(record => !record.outcome && record.kind !== 'notify').map(cloneRequest))
   }
 
   listAllRequests(): BridgeRequestRecord[] {
@@ -979,6 +1014,7 @@ export class BridgeStore {
         this.rollbackFailedFlush(snap, pendingDirty)
         throw err
       }
+      this.bindQueuedRequest(compacted)
       return cloneRequest(compacted)
     })
   }
@@ -993,7 +1029,9 @@ export class BridgeStore {
       if (!current) return null
       const updated = compactRequest(updater(cloneRequest(current)))
       // Snapshot only when this call awaits a flush (superset of the branches below); coalesced writes never throw here.
-      const syncFlush = updated.status === 'posted' || current.status === 'posted' || updated.deliveryBlocked ||
+      const queueChanged = Boolean(current.queued) !== Boolean(updated.queued) ||
+        Boolean(updated.queued && current.progressMessageId !== updated.progressMessageId)
+      const syncFlush = queueChanged || updated.status === 'posted' || current.status === 'posted' || updated.deliveryBlocked ||
         updated.outcome || updated.deliveryError || this.dirtyHistoryShards.size > 0
       const snap = syncFlush ? this.snapshotRequestState() : undefined
       this.syncRequestRollupInMemory(updated, true)
@@ -1006,7 +1044,7 @@ export class BridgeStore {
         if (updated.status === 'posted' || updated.deliveryBlocked || this.dirtyHistoryShards.size > 0) {
           this.cancelFlushTimer()
           await this.flushLocked()
-        } else if (updated.outcome || updated.deliveryError) {
+        } else if (queueChanged || updated.outcome || updated.deliveryError) {
           await this.flushActiveOnly()
           if (this.dirtyUsageRollup) this.scheduleFlush()
         } else {
@@ -1018,7 +1056,7 @@ export class BridgeStore {
       }
       if (updated.replyInThreadPreferred && updated.threadId && updated.threadId !== current.threadId) {
         const binding = this.bindingsMap.get(updated.conversationKey)
-        if (binding) {
+        if (binding && (!binding.threadId || binding.lastRequestId === requestId)) {
           this.applyBindingInMemory({ ...binding, threadId: updated.threadId })
           this.scheduleFlush()
         }

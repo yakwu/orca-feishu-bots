@@ -128,6 +128,10 @@ orca plugin uninstall yakwu.feishu-bots --json
 
 > 配置默认以只读摘要展示，点击机器人卡片右上角的 **「编辑」** 按钮即可修改并保存。
 
+存量应用需在「事件与回调 → 回调配置」中通过长连接订阅 `card.action.trigger`。发起人或 Owner 可点击「停止」取消排队或停止后续回复。已派发的 Orca 任务可能仍在运行。
+
+同一话题按接收顺序处理，每个目标 Bot 默认可同时处理 3 个会话（`maxConcurrentPerBot`）。如需在 Orca 并行执行，请使用 `--runs-in new`。共享 Chat 会按回合排队。
+
 ### 2. 为目标 Orca Bot 挂载 Bun MCP 工具
 
 面板的「接入向导与技术信息」会在插件激活时自动将 `scripts/mcp-bridge.ts` 同步到固定路径 `~/.orca-feishu-bots/mcp-bridge.ts`（插件升级换哈希目录不断链）并生成可直接复制的命令（也可手动运行）：

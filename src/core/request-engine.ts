@@ -899,7 +899,13 @@ export class RequestEngine {
     } else if (cmd === 'bots') {
       title = tr('Routes', '可用路由列表')
       const lines = routes.map((r) =>
-        `- **\`/${r.name}\`**（${r.isDefault ? tr('Primary route', '默认主路由') : tr('Secondary route', '次要路由')} · ${r.webhookUrl ? tr('Configured', '已配置') : tr('Unconfigured', '未配置')}）`
+        tr(
+          '- **`/{0}`** ({1} · {2})',
+          '- **`/{0}`**（{1} · {2}）',
+          r.name,
+          r.isDefault ? tr('Primary route', '默认主路由') : tr('Secondary route', '次要路由'),
+          r.webhookUrl ? tr('Configured', '已配置') : tr('Unconfigured', '未配置')
+        )
       )
       if (bot.fastWebhookUrl?.trim()) {
         lines.push(tr('- **Fast route** (`fastWebhookUrl` handles forwarded summaries and brief messages)', '- **轻量快模型路由**（`fastWebhookUrl` · 已配置，自动承接纯转发摘要与短文本轻消息）'))

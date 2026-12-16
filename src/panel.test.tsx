@@ -145,6 +145,14 @@ describe('Feishu Bots declarative panel (MECE 2-Tab + iOS Push/Pop IA)', () => {
     assert.ok(panel.find({ role: 'button', text: '手动接入' }))
     await panel.post('bridge.snapshot', snap)
     assert.ok(panel.find({ role: 'button', text: 'Quick setup' }))
+    await panel.press({ role: 'button', text: 'Quick setup' })
+    const registration = { state: 'failed', errorCode: 'expired' } as const
+    await panel.post('bridge.snapshot', { ...snap, registration })
+    assert.ok(panel.find({ text: /authorization link expired/ }))
+    await panel.post('bridge.snapshot', makeSnapshot({ registration }))
+    assert.ok(panel.find({ text: /授权链接已过期/ }))
+    await panel.post('bridge.snapshot', { ...snap, registration })
+    assert.ok(panel.find({ text: /authorization link expired/ }))
   })
 
   test('renders empty state, creates a bot via manual add form, and lands on detail view', async () => {
@@ -415,6 +423,7 @@ describe('Feishu Bots declarative panel (MECE 2-Tab + iOS Push/Pop IA)', () => {
       stats: { ...makeSnapshot().stats, connectedBots: 1, totalBots: 1 }
     })
     const drafts = createMockDraftHandlers()
+    let importAttempts = 0
     const sampleExportJson = JSON.stringify(
       { schemaVersion: 1, exportedAt: '2026-12-08T00:00:00.000Z', includesAppSecrets: false, bots: [] },
       null,
@@ -435,6 +444,7 @@ describe('Feishu Bots declarative panel (MECE 2-Tab + iOS Push/Pop IA)', () => {
           json: sampleExportJson
         }),
         'config.import': ({ json }) => {
+          importAttempts++
           if (json.includes('bad')) {
             throw new Error('JSON 格式无效，请检查内容是否完整')
           }
@@ -460,11 +470,26 @@ describe('Feishu Bots declarative panel (MECE 2-Tab + iOS Push/Pop IA)', () => {
     await panel.press({ role: 'button', text: '保存文件' })
     assert.equal(host.callsOf('files.saveAs').length, 1)
 
-    // Invalid import shows inline error without losing draft
+    const english = { ...snap, settings: { ...snap.settings, language: 'en' as const } }
+    assert.ok(panel.find({ text: '已保存配置备份文件' }))
+    await panel.post('bridge.snapshot', english)
+    assert.equal(panel.find({ text: '已保存配置备份文件' }), null)
+    await panel.press({ role: 'button', text: 'Save file' })
+    assert.ok(panel.find({ text: 'Configuration backup saved' }))
+    await panel.post('bridge.snapshot', snap)
+    assert.equal(panel.find({ text: 'Configuration backup saved' }), null)
+
+    // Invalid import shows localized details without losing or resubmitting the draft.
     await panel.type({ label: '粘贴备份 JSON' }, '{bad', { replace: true })
     await panel.press({ role: 'button', text: '导入配置' })
     assert.ok(panel.find({ text: /JSON 格式无效/ }))
+    await panel.post('bridge.snapshot', english)
+    assert.ok(panel.find({ text: /Invalid JSON/ }))
+    assert.equal(panel.find({ text: /JSON 格式无效/ }), null)
+    await panel.post('bridge.snapshot', snap)
+    assert.ok(panel.find({ text: /JSON 格式无效/ }))
     assert.equal(panel.valueOf({ label: '粘贴备份 JSON' }), '{bad')
+    assert.equal(importAttempts, 1)
 
     // Valid import shows inline summary and clears draft
     await panel.type({ label: '粘贴备份 JSON' }, '{"schemaVersion":1,"includesAppSecrets":false,"bots":[]}', {
@@ -1400,7 +1425,7 @@ describe('Feishu Bots declarative panel (MECE 2-Tab + iOS Push/Pop IA)', () => {
         { role: 'primary', id: 'primary', depth: 0, name: 'CoderBot', tokens, costUsd: cost, pricingStatus: 'priced' },
         { role: 'worker', id: 'worker:ctx_1', parentId: 'primary', depth: 1, edgeLabel: '派发 Worker', name: '审查专家', title: '调研代码库', tokens, costUsd: 0, pricingStatus: 'priced' },
         { role: 'subagent', id: 'sub:a1', parentId: 'worker:ctx_1', depth: 2, edgeLabel: '子 Agent', name: 'Explore', tokens, costUsd: 0, pricingStatus: 'priced' },
-        { role: 'question', id: 'question:m1', parentId: 'primary', depth: 1, edgeLabel: '询问', name: 'OpsBot', tokens, costUsd: 0, pricingStatus: 'priced' }
+        { role: 'question', id: 'question:m1', parentId: 'primary', depth: 1, edgeLabel: 'Ask', name: 'OpsBot', tokens, costUsd: 0, pricingStatus: 'priced' }
       ],
       costUsd: cost,
       pricingVersion: PRICING_TABLE_VERSION,
@@ -1491,6 +1516,14 @@ describe('Feishu Bots declarative panel (MECE 2-Tab + iOS Push/Pop IA)', () => {
     assert.ok(panel.find({ text: /^├─\s+派发 Worker · 审查专家 · 调研代码库/ }))
     assert.ok(panel.find({ text: /^│\s+└─\s+子 Agent · Explore/ }))
     assert.ok(panel.find({ text: /^└─\s+询问 · OpsBot/ }))
+
+    await panel.post('bridge.snapshot', { ...snap, settings: { ...snap.settings, language: 'en' } })
+    assert.ok(panel.find({ text: /Dispatch worker · 审查专家 · 调研代码库/ }))
+    assert.ok(panel.find({ text: /Ask · OpsBot/ }))
+    assert.equal(panel.find({ text: /派发 Worker/ }), null)
+    await panel.post('bridge.snapshot', snap)
+    assert.ok(panel.find({ text: /派发 Worker · 审查专家/ }))
+    assert.ok(panel.find({ text: /询问 · OpsBot/ }))
 
     // Drill into the conversation of the current request via the clear 会话 button.
     await panel.press(panel.findAll({ role: 'button', text: '会话' })[2])

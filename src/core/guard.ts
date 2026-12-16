@@ -2,7 +2,7 @@
 // paired `/pair` interception, group allowlist & mention/prefix rules, and notify boundary re-checks.
 import { tr } from '../i18n'
 import { createHash, randomInt } from 'node:crypto'
-import { parseAllowedChatIds, validMemberIds } from './allowlist'
+import { parseAllowedChatIds } from './allowlist'
 import type { FeishuIncomingMessage } from '../feishu/types'
 import type { BotCoreFields, BotRouteEntry, ConversationBinding, FeishuChatType, OwnerPairingState, PendingPairingCode } from '../types'
 
@@ -17,7 +17,7 @@ export const generatePairingCode = (now: number): PendingPairingCode => ({
   maxAttempts: PAIRING_MAX_ATTEMPTS
 })
 
-export { parseAllowedChatIds }
+export { normalizeMemberIds, parseAllowedChatIds } from './allowlist'
 
 export function stripLeadingMentions(text: string): string {
   let out = text.trim()
@@ -114,14 +114,6 @@ export type GuardDecision =
   | { action: 'ignore'; reason: 'non_user_sender' | 'group_not_allowed' | 'group_missing_mention_or_prefix' }
 
 type MemberPolicy = Partial<Pick<BotCoreFields, 'groupTriggerPolicy' | 'allowedMemberOpenIds' | 'groupReplyMode'>>
-
-export function normalizeMemberIds(raw: unknown): string {
-  if (raw === undefined) return ''
-  if (typeof raw !== 'string') throw new Error(tr('allowedMemberOpenIds must be a string', 'allowedMemberOpenIds 必须是字符串'))
-  const ids = parseAllowedChatIds(raw)
-  if (!validMemberIds(ids)) throw new Error(tr('Enter member open_id values starting with ou_ in allowedMemberOpenIds.', '成员 open_id（allowedMemberOpenIds）格式无效，请填写 ou_ 开头的 ID。'))
-  return ids.join('\n')
-}
 
 export function permitsGroupMember(policy: MemberPolicy, openId: string): boolean {
   if (!openId.trim() || policy.groupReplyMode === 'owner-dm') return false

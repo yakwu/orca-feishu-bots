@@ -55,9 +55,9 @@ const TIME_OPTIONS: readonly { value: TimeRangePreset; label: string }[] = [
 const NODE_ROLE_LABELS: Readonly<Record<UsageNodeRole, string>> = {
   get primary() { return tr('Primary bot', '主 Bot') },
   get subagent() { return tr('Subagent', '子 Agent') },
-  worker: 'Worker',
-  get handoff() { return tr('Handoff bot', '转交 Bot') },
-  get question() { return tr('Consulted bot', '询问 Bot') }
+  get worker() { return tr('Dispatch worker', '派发 Worker') },
+  get handoff() { return tr('Handoff', '转交') },
+  get question() { return tr('Ask', '询问') }
 }
 
 export function requestBadge(req: RequestSummary): { label: string; tone: Tone } {
@@ -200,7 +200,7 @@ export function RequestUsageDetails(props: { req: RequestSummary }) {
             {usage.nodes.map((node, idx) => (
               <Row key={node.id ?? `${node.role}_${node.name}_${idx}`} justify="between" align="center" gap="xs">
                 <Text size="xs" muted truncate>
-                  {`${prefixes[idx]}${node.edgeLabel ?? NODE_ROLE_LABELS[node.role]} · ${node.name}${node.title ? ` · ${node.title}` : ''}${node.model ? ` (${node.model})` : ''}`}
+                  {`${prefixes[idx]}${NODE_ROLE_LABELS[node.role]} · ${node.name}${node.title ? ` · ${node.title}` : ''}${node.model ? ` (${node.model})` : ''}`}
                 </Text>
                 <Text size="xs" muted>
                   {node.isRemote

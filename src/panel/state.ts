@@ -1,5 +1,5 @@
 // Panel state atoms, iOS Push/Pop navigation stack, unified draft sync, and Worker RPC actions. Zero Node built-ins.
-import { setLanguage, tr } from '../i18n'
+import { resolveLanguage, setLanguage, tr } from '../i18n'
 import { atom, files, plugin, read, set, shell, update, type PanelContext } from 'orca'
 import { lookupKnownWebhookBot } from '../core/routes'
 import { parseAllowedChatIds, validMemberIds } from '../core/allowlist'
@@ -107,7 +107,7 @@ export const activitySubViewAtom = atom<ActivitySubView>('feed')
 export const draftsAtom = atom<PanelDrafts>(emptyDrafts())
 export const exportedBackupJsonAtom = atom<string>('')
 export const importResultAtom = atom<ConfigImportResult | null>(null)
-export const importErrorAtom = atom<string | null>(null)
+export const importErrorAtom = atom<'import_failed' | null>(null)
 export const confirmDeleteBotIdAtom = atom<string | null>(null)
 export const confirmHistoryActionAtom = atom<ConfirmHistoryAction | null>(null)
 export const refreshingOrcaBotsAtom = atom<boolean>(false)
@@ -324,6 +324,9 @@ function fallbackFilterSnapshotRequests(snap: BridgeSnapshot, filter: RequestFil
 }
 
 export function applySnapshot(snap: BridgeSnapshot): void {
+  if (resolveLanguage(read(snapshotAtom)?.settings.language) !== resolveLanguage(snap.settings.language)) {
+    set(noticeAtom, null)
+  }
   setLanguage(snap.settings.language)
   set(snapshotAtom, snap)
   const cur = read(selectedBotIdAtom)
@@ -417,16 +420,21 @@ async function rpcAction<T>(
   call: () => Promise<T>,
   opts?: { success?: string; applySnap?: (res: T) => BridgeSnapshot; after?: (res: T) => Promise<void> | void }
 ): Promise<T | undefined> {
+  const language = resolveLanguage(read(snapshotAtom)?.settings.language)
   set(busyAtom, true)
   set(noticeAtom, null)
   try {
     const res = await call()
     if (opts?.applySnap) applySnapshot(opts.applySnap(res))
     await opts?.after?.(res)
-    if (opts?.success) set(noticeAtom, { tone: 'success', text: opts.success })
+    if (opts?.success && language === resolveLanguage(read(snapshotAtom)?.settings.language)) {
+      set(noticeAtom, { tone: 'success', text: opts.success })
+    }
     return res
   } catch (err) {
-    set(noticeAtom, { tone: 'danger', text: errText(err) })
+    if (language === resolveLanguage(read(snapshotAtom)?.settings.language)) {
+      set(noticeAtom, { tone: 'danger', text: errText(err) })
+    }
     return undefined
   } finally {
     set(busyAtom, false)
@@ -918,8 +926,8 @@ export async function submitImportConfig(): Promise<void> {
     const res = await plugin.request('config.import', { json: read(draftsAtom).importJson })
     applySnapshot(res.snapshot); set(importResultAtom, res)
     patchDrafts({ importJson: '' }, false); await clearDraftScope('import')
-  } catch (err) {
-    set(importErrorAtom, errText(err))
+  } catch {
+    set(importErrorAtom, 'import_failed')
   } finally {
     set(busyAtom, false)
   }

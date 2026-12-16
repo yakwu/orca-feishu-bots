@@ -23,6 +23,17 @@ import {
 
 const NONE_COPY_VALUE = '__none__'
 
+function registrationError(code: RegistrationSnapshot['errorCode']): string {
+  switch (code) {
+    case 'access_denied': return tr('App creation was denied.', '创建应用的请求未获授权。')
+    case 'expired': return tr('The authorization link expired. Generate a new link.', '授权链接已过期，请重新生成。')
+    case 'network': return tr('Could not reach Feishu. Check your connection and try again.', '无法连接飞书，请检查网络后重试。')
+    case 'invalid_response': return tr('Feishu returned an invalid response. Try again.', '飞书返回的数据无效，请重试。')
+    case 'server_error': return tr('Feishu could not create the app. Try again later.', '飞书暂时无法创建应用，请稍后重试。')
+    default: return tr('Could not create the bot. Check the settings and try again.', '创建机器人失败，请检查设置后重试。')
+  }
+}
+
 export function AddBotForm(props: {
   bots: readonly BotProfileSnapshot[]
   localOrcaBots: readonly LocalOrcaBot[]
@@ -189,8 +200,8 @@ export function AddBotForm(props: {
                     </Row>
                   </Callout>
                 ) : null}
-                {reg.state === 'failed' && reg.error ? (
-                  <Callout tone="danger" icon="error"><Text size="xs">{reg.error}</Text></Callout>
+                {reg.state === 'failed' ? (
+                  <Callout tone="danger" icon="error"><Text size="xs">{registrationError(reg.errorCode)}</Text></Callout>
                 ) : null}
                 {!locked ? (
                   <Row justify="end" gap="xs">

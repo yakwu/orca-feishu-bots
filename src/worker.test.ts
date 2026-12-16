@@ -5,7 +5,7 @@ import { afterEach, assert, describe, mockHost, mountWorker, test, type TestWork
 import { UsageTracker } from './core/usage-tracker'
 import { AppRegistrationClient } from './feishu/registration'
 import type { FeishuClient, FeishuMessageHandler, FeishuStatusHandler } from './feishu/types'
-import type { BotConnectionSnapshot } from './types'
+import type { BotConnectionSnapshot, BridgeSnapshot } from './types'
 import * as workerModule from './worker'
 
 class StubFeishuClient implements FeishuClient {
@@ -790,20 +790,57 @@ describe('worker activation, RPCs, commands, and registration', () => {
     assert.deepEqual(worker.refusals, [])
   })
 
-  test('uses English for legacy settings and applies the selected language to commands and snapshots', async () => {
+  test('uses English for legacy settings and switches status bar and registration snapshots in both directions', async () => {
     assert.equal(workerModule.parseGlobalSettings({}).language, 'en')
     assert.equal(workerModule.parseGlobalSettings({ language: 'invalid' }).language, 'en')
     assert.equal(workerModule.parseGlobalSettings({ language: 'zh-CN' }).language, 'zh-CN')
-    workerModule.setWorkerTestOverrides({ runtimeFilePath: null })
+    workerModule.setWorkerTestOverrides({
+      runtimeFilePath: null,
+      registrationClient: new AppRegistrationClient({ fetchImpl: async () => new Response('{}') })
+    })
     const host = mockHost({
       capabilities: ['storage:own', 'secrets:own', 'settings:own', 'notifications:show'],
       settings: { language: 'zh-CN', autoConnect: false }
     })
-    worker = await mountWorker(workerModule, { host })
+    let changeLanguage!: (language: string) => Promise<void>
+    worker = await mountWorker({
+      ...workerModule,
+      default: (orca) => {
+        // mockHost stores settings but does not deliver the Settings UI change event.
+        return workerModule.default({
+          ...orca,
+          settings: {
+            ...orca.settings,
+            onDidChange(listener) {
+              const notify: (change: { key: string }) => void = listener
+              changeLanguage = async language => {
+                await orca.settings.set('language', language)
+                await notify({ key: 'language' })
+              }
+              return { dispose() {} }
+            }
+          }
+        })
+      }
+    }, { host })
     const snapshot = await worker.request('bridge.getSnapshot')
     assert.equal(snapshot.settings.language, 'zh-CN')
     assert.equal(snapshot.settings.autoConnect, false)
     assert.equal(await worker.command('feishu-bots.generate-pairing-code'), '尚未配置飞书机器人。')
+    const failed = await worker.request('registration.start', { name: 'Example', targetBot: 'Example' })
+    assert.deepEqual(failed, { state: 'failed', errorCode: 'invalid_response' })
+    for (const [language, text, tooltip] of [
+      ['en', 'Feishu: No Bots', '0/0 Feishu bots online (click to reconnect)'],
+      ['zh-CN', '飞书：暂无机器人', '0/0 个飞书机器人在线（点击重连）']
+    ]) {
+      await changeLanguage(language)
+      const next: BridgeSnapshot = await worker.request('bridge.getSnapshot')
+      assert.equal(next.settings.language, language)
+      assert.deepEqual(next.registration, failed)
+      const status = host.callsOf('statusBar.update').at(-1) as { text: string; tooltip: string }
+      assert.equal(status.text, text)
+      assert.equal(status.tooltip, tooltip)
+    }
   })
 
   test('enforces enableUsageAttribution default=true, blocks local scans when false, and toggles cleanly at runtime', async () => {

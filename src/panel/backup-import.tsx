@@ -1,5 +1,7 @@
 // Compact Config Backup & Import view (excludes App Secret; warns about private Webhook URLs).
 import { tr } from '../i18n'
+import { parseAndValidateConfigBackup } from '../core/config-backup'
+import { errText } from '../core/utils'
 import { Button, Callout, Card, CodeView, read, Row, Stack, Text, Textarea } from 'orca'
 import type { BotProfileSnapshot } from '../types'
 import {
@@ -17,6 +19,16 @@ import {
   submitImportConfig,
   updateImportJsonDraft
 } from './state'
+
+// Reproduce validation details from the failed draft without retrying the import.
+function importFailureMessage(draft: string): string {
+  try {
+    parseAndValidateConfigBackup(draft)
+  } catch (error) {
+    return errText(error)
+  }
+  return tr('Could not save the imported configuration. Try again.', '无法保存导入的配置，请重试。')
+}
 
 export function BackupImportView(props: { bots: readonly BotProfileSnapshot[] }) {
   const busy = read(busyAtom)
@@ -63,7 +75,7 @@ export function BackupImportView(props: { bots: readonly BotProfileSnapshot[] })
             disabled={busy}
             onChange={updateImportJsonDraft}
           />
-          {importError ? <Callout tone="danger" icon="error"><Text size="xs">{importError}</Text></Callout> : null}
+          {importError ? <Callout tone="danger" icon="error"><Text size="xs">{importFailureMessage(importDraft)}</Text></Callout> : null}
           {importResult ? (
             <Callout
               tone={importResult.needsAppSecret > 0 ? 'warning' : 'success'}

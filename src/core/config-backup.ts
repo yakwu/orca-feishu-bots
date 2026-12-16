@@ -1,6 +1,7 @@
 // Versioned JSON config backup export & strict import validation.
 // NEVER reads, accepts, or serializes `appSecret` (secrets stay strictly in OS vault `secrets:own`).
 import { tr } from '../i18n'
+import { utf8ByteLength } from '../feishu/cards'
 import {
   CONFIG_BACKUP_SCHEMA_VERSION,
   DEFAULT_SESSION_MODE,
@@ -15,7 +16,7 @@ import {
   type GroupReplyMode,
   type OwnerPairingState
 } from '../types'
-import { normalizeMemberIds, parseAllowedChatIds } from './guard'
+import { normalizeMemberIds, parseAllowedChatIds } from './allowlist'
 import { parseExtraBotRoutes, VALID_BOT_NAME_RE } from './routes'
 import { isPlainObject } from './utils'
 
@@ -25,7 +26,6 @@ export const MAX_ROUTES_PER_BOT = 30
 export const MAX_ALLOWED_GROUPS = 200
 const MAX_NAME_LEN = 80, MAX_ID_LEN = 128, MAX_OWNER_NAME_LEN = 40, MAX_WEBHOOK_URL_LEN = 2048
 const VALID_ID_RE = /^[^\s\x00-\x1f]{1,128}$/
-const encoder = new TextEncoder()
 
 export interface ValidatedImportBot extends BotCoreFields { owner: OwnerPairingState | null }
 export interface ValidatedConfigBackup {
@@ -183,7 +183,7 @@ function validateOwner(raw: unknown, appId: string, p: string): OwnerPairingStat
 
 export function parseAndValidateConfigBackup(rawJson: string): ValidatedConfigBackup {
   if (typeof rawJson !== 'string' || !rawJson.trim()) throw new Error(tr('Paste the JSON configuration to import', '请粘贴要导入的 JSON 配置内容'))
-  if (encoder.encode(rawJson).length > MAX_IMPORT_BYTES) throw new Error(tr('Configuration exceeds {0} KB', '配置内容过大（超过 {0} KB 上限）', Math.floor(MAX_IMPORT_BYTES / 1000)))
+  if (utf8ByteLength(rawJson) > MAX_IMPORT_BYTES) throw new Error(tr('Configuration exceeds {0} KB', '配置内容过大（超过 {0} KB 上限）', Math.floor(MAX_IMPORT_BYTES / 1000)))
   let parsed: unknown
   try { parsed = JSON.parse(rawJson) } catch { throw new Error(tr('Invalid JSON. Check that the backup is complete.', 'JSON 格式无效，请检查内容是否完整')) }
   if (!isPlainObject(parsed)) throw new Error(tr('The configuration must be a JSON object', '配置根节点必须是 JSON 对象'))

@@ -102,7 +102,6 @@ interface RawAttributedNode {
   name: string
   id: string
   parentId?: string
-  edgeLabel?: string
   title?: string
   provider?: string
   sessionId?: string
@@ -132,12 +131,6 @@ const STRUCTURED_PREFIX = 'structured:'
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi
 const REQ_ID_RE = /\breq_[0-9a-f-]{8,}\b/i
 const PRIMARY_NODE_ID = 'primary'
-const EDGE_LABELS: Readonly<Record<Exclude<UsageNodeRole, 'primary'>, string>> = {
-  get subagent() { return tr('Subagent', '子 Agent') },
-  get worker() { return tr('Dispatch worker', '派发 Worker') },
-  get handoff() { return tr('Handoff', '转交') },
-  get question() { return tr('Ask', '询问') }
-}
 
 /** Parents top-level nodes (no `parentId`) under `parentId`; nested descendants keep their own parent. */
 function adoptChildren(nodes: readonly RawAttributedNode[], parentId: string): RawAttributedNode[] {
@@ -597,7 +590,6 @@ export async function parseClaudeSessionLog(
           role: 'subagent',
           id: `sub:${agentName}`,
           name: str('agentType') ?? agentName,
-          edgeLabel: EDGE_LABELS.subagent,
           ...(str('description') ? { title: str('description') } : {}),
           provider: 'claude',
           byModel: parsed.byModel
@@ -847,7 +839,6 @@ export async function parseAntigravitySessionLog(
           role: 'subagent',
           id: `agy:${subConvId}`,
           name: `subagent:${subConvId.slice(0, 8)}`,
-          edgeLabel: EDGE_LABELS.subagent,
           provider: 'antigravity',
           sessionId: subConvId,
           byModel: parsed.byModel
@@ -1944,7 +1935,6 @@ export class UsageTracker {
             role: 'worker' as const,
             id: `worker:${cand.dispatchId}`,
             parentId: cur.nodeId,
-            edgeLabel: EDGE_LABELS.worker,
             ...(title ? { title } : {})
           }
 
@@ -2083,7 +2073,6 @@ export class UsageTracker {
             role: 'worker',
             id: `worker:${dispatchId}`,
             parentId: cur.nodeId,
-            edgeLabel: EDGE_LABELS.worker,
             name: `remote:${dispatchId.slice(0, 10)}`,
             byModel: new Map(),
             isRemote: true,
@@ -2114,7 +2103,6 @@ export class UsageTracker {
             role,
             id: `${role}:${msgId}`,
             parentId: cur.nodeId,
-            edgeLabel: EDGE_LABELS[role],
             ...(subject ? { title: subject } : {})
           }
 
@@ -2359,7 +2347,6 @@ export class UsageTracker {
         id: node.id,
         ...(node.parentId ? { parentId: node.parentId } : {}),
         depth: node.depth,
-        ...(node.edgeLabel ? { edgeLabel: node.edgeLabel } : {}),
         ...(node.title ? { title: node.title } : {}),
         ...(node.provider ? { provider: node.provider } : {}),
         ...(dominantModel ? { model: dominantModel } : {}),

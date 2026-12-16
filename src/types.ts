@@ -1,6 +1,7 @@
 // Core domain types shared between the worker, core modules, and declarative panel.
 // Must remain pure TypeScript with no Node.js built-ins so src/panel/ can import it safely.
 import { tr, type Language } from './i18n'
+import type { AppRegistrationErrorCode } from './feishu/registration'
 
 export const FEISHU_OPEN_DOMAIN = 'https://open.feishu.cn'
 export const LARK_OPEN_DOMAIN = 'https://open.larksuite.com'
@@ -141,7 +142,7 @@ export interface UsageNodeSummary {
   parentId?: string
   /** 0 = primary Bot; older records default to `role === 'primary' ? 0 : 1`. */
   depth?: number
-  /** Edge from the caller, e.g. `派发 Worker` / `转交` / `询问` / `子 Agent`. */
+  /** Legacy snapshots only. Derive the translated edge label from role. */
   edgeLabel?: string
   /** Readable label from `tasks.task_title`, `messages.subject` or the subagent name. */
   title?: string
@@ -438,7 +439,7 @@ export interface RegistrationSnapshot {
   brand?: 'feishu' | 'lark'
   createdBotId?: string
   createdAppId?: string
-  error?: string
+  errorCode?: Exclude<AppRegistrationErrorCode, 'cancelled'> | 'unknown'
 }
 
 export interface SetupSnapshot {

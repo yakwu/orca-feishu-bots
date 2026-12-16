@@ -63,7 +63,7 @@ export function BotList(props: {
           <Row justify="between" align="center" gap="xs" wrap>
             <Text size="xs">
               {issueBots.length === 1
-                ? `「${firstIssueBot.name}」${resolveBotPrimaryStatus(firstIssueBot).label}`
+                ? tr('{0}: {1}', '「{0}」{1}', firstIssueBot.name, resolveBotPrimaryStatus(firstIssueBot).label)
                 : tr('Bots needing attention: {0} · First: {1}', '{0} 个机器人待处理（首个：{1}）', issueBots.length, firstIssueBot.name)}
             </Text>
             <Row gap="xs">

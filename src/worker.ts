@@ -179,8 +179,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   }
 
   const setRegError = (err: unknown): RegistrationSnapshot => {
-    registrationState = err instanceof AppRegistrationError && err.code === 'cancelled'
-      ? { state: 'cancelled' } : { state: 'failed', error: errText(err) }
+    const code = err instanceof AppRegistrationError ? err.code : 'unknown'
+    registrationState = code === 'cancelled' ? { state: 'cancelled' } : { state: 'failed', errorCode: code }
     manager.emitSnapshot()
     return { ...registrationState }
   }
@@ -324,13 +324,14 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     }),
     orca.settings.onDidChange(async () => {
       const next = parseGlobalSettings((await orca.settings.get()) as Record<string, unknown>)
+      const languageChanged = next.language !== settings.language
       const portChanged = next.callbackPort !== settings.callbackPort
       const usageChanged = next.enableUsageAttribution !== settings.enableUsageAttribution
       settings = next
       setLanguage(next.language)
       if (portChanged) await startCallbackServer(settings.callbackPort).catch((err) => log(`callback server restart failed: ${errText(err)}`))
       if (usageChanged) manager.syncUsageAttributionSetting()
-      manager.emitSnapshot()
+      manager.emitSnapshot({ immediate: languageChanged })
     })
   )
 

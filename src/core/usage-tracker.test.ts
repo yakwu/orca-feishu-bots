@@ -2,8 +2,7 @@ import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, assert, beforeEach, describe, test } from 'orca/testing'
-import { setLanguage } from '../i18n'
+import { afterEach, assert, describe, test } from 'orca/testing'
 import {
   botDirFromLogPath,
   extractFeishuToolReply,
@@ -111,9 +110,6 @@ function createOrchestrationDb(dbPath: string) {
   `)
   return db
 }
-
-beforeEach(() => setLanguage('zh-CN'))
-afterEach(() => setLanguage('en'))
 
 describe('UsageTracker native log parsers', () => {
   test('parses Claude JSONL with streaming message.id deduplication, turn slicing, and subagents/', async () => {
@@ -520,7 +516,7 @@ describe('UsageTracker full-chain orchestration recursion & graceful degradation
       ['handoff', 1, 'primary', '拆分子任务'],
       ['worker', 2, 'handoff:msg_handoff_1', '调研代码库']
     ])
-    assert.equal(res.nodes?.[2].edgeLabel, '转交')
+    assert.ok(res.nodes?.every(node => !('edgeLabel' in node)))
   })
 
   test('silently degrades when Orca databases and log directories are missing', async () => {

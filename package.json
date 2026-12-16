@@ -1,7 +1,7 @@
 {
   "name": "orca-feishu-bots",
   "description": "Connect multiple Feishu or Lark bots to local Orca Bots over WebSocket.",
-  "version": "0.7.3",
+  "version": "0.7.4",
   "private": true,
   "type": "module",
   "license": "MIT",

@@ -251,7 +251,13 @@ describe('Feishu Bots declarative panel (MECE 2-Tab + iOS Push/Pop IA)', () => {
     await panel.press({ role: 'button', text: '编辑' })
     await panel.type({ label: '展示名称' }, 'Coder Pro', { replace: true })
     await panel.toggle({ label: '高级选项（群策略・会话模式・快路由）' })
+    const memberField = { label: '成员 open_id（逗号或换行分隔）' }
+    assert.equal(panel.find(memberField), null)
+    await panel.select({ label: '白名单群触发权限' }, 'allowed-members')
+    await panel.type(memberField, 'ou_anna,ou_bob', { replace: true })
     await panel.select({ label: '群聊回复模式' }, 'owner-dm')
+    assert.equal(panel.find(memberField), null)
+    assert.ok(panel.find({ text: /私聊回复仅限 Owner/ }))
     await panel.select({ label: 'Automation 会话模式' }, 'new')
     await panel.type({ label: '轻量快模型 Webhook URL（可选，留空保持不变）' }, 'https://fast.orca.local/flash', { replace: true })
     await panel.press({ role: 'button', text: '保存' })
@@ -259,6 +265,8 @@ describe('Feishu Bots declarative panel (MECE 2-Tab + iOS Push/Pop IA)', () => {
     assert.equal(updates.length, 1)
     assert.equal(updates[0].name, 'Coder Pro')
     assert.equal(updates[0].groupReplyMode, 'owner-dm')
+    assert.equal(updates[0].groupTriggerPolicy, 'allowed-members')
+    assert.equal(updates[0].allowedMemberOpenIds, 'ou_anna,ou_bob')
     assert.equal(updates[0].sessionMode, 'new')
     assert.equal(updates[0].fastWebhookUrl, 'https://fast.orca.local/flash')
     assert.ok(panel.find({ text: 'Coder Pro' }))
@@ -1373,6 +1381,8 @@ describe('Feishu Bots declarative panel (MECE 2-Tab + iOS Push/Pop IA)', () => {
       updatedAt: NOW - 5_000
     }
     const notify: RequestSummary = { ...base, requestId: 'req_ctx_n', messageId: 'om_n', kind: 'notify', chatType: 'p2p', promptSummary: '构建完成', createdAt: NOW - 1_000, updatedAt: NOW - 1_000 }
+    earlier.senderName = '小林'
+    earlier.senderRole = 'member'
     const items = [notify, hop, current, earlier]
     const snap = makeSnapshot({
       bots: [SAMPLE_BOT],
@@ -1415,6 +1425,8 @@ describe('Feishu Bots declarative panel (MECE 2-Tab + iOS Push/Pop IA)', () => {
     await panel.select({ label: '主视图' }, 'activity')
 
     // Notify card shows its channel, not a second 主动推送.
+    assert.ok(panel.find({ text: '小林 · 群成员' }))
+    assert.ok(panel.find({ text: 'Yak · Owner' }))
     assert.ok(panel.find({ text: '构建完成' }))
     // Root card sums the relay chain loaded in the feed.
     assert.ok(panel.find({ text: /已转交 → Reviewer · 2 跳合计 2.4K · \$0.75/ }))
@@ -1428,6 +1440,7 @@ describe('Feishu Bots declarative panel (MECE 2-Tab + iOS Push/Pop IA)', () => {
     await panel.press(panel.findAll({ role: 'button', text: '会话' })[2])
     assert.ok(panel.find({ text: '飞书往来' }))
     assert.ok(panel.find({ text: '先看下登录页' }))
+    assert.ok(panel.find({ text: '小林 · 群成员' }))
     assert.ok(panel.find({ text: /把默认的 5 秒连接超时提升到 30 秒/ }))
     assert.ok(panel.find({ text: /并在超时路径补了结构化日志/ }))
     assert.ok(panel.find({ text: /群聊接力链 · 2 跳合计/ }))

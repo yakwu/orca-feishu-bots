@@ -25,7 +25,8 @@ export const offlineStatus = (since: number): BotConnectionSnapshot => ({
 
 export const displaySenderName = (name: string | undefined): string => {
   const clean = name?.trim()
-  return !clean || /^o[nuc]_[A-Za-z0-9]/.test(clean) ? 'Owner' : clean
+  if (!clean) return 'Owner'
+  return /^o[nuc]_[A-Za-z0-9]/.test(clean) ? maskFeishuId(clean)! : clean
 }
 
 function computeStats(list: readonly BridgeRequestRecord[]): BotStats {
@@ -80,6 +81,8 @@ export function buildBridgeSnapshot(params: {
       fastWebhookUrlPreview: maskWebhookUrl(fastUrl),
       routes: summarizeBotRoutes(routes),
       allowedChatIds: parseAllowedChatIds(bot.allowedChatIds),
+      groupTriggerPolicy: bot.groupTriggerPolicy ?? 'owner-only',
+      allowedMemberOpenIds: bot.allowedMemberOpenIds ?? '',
       allowGroupPrefixWithoutMention: bot.allowGroupPrefixWithoutMention,
       groupReplyMode: bot.groupReplyMode,
       sessionMode: bot.sessionMode === 'new' ? 'new' : DEFAULT_SESSION_MODE,

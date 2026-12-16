@@ -1,5 +1,5 @@
 // Orca Bot `webhook.call` dispatcher with exponential backoff retry and strict URL redaction.
-import type { FeishuChatType } from '../types'
+import type { FeishuChatType, SenderRole } from '../types'
 import { sleepUnref, unrefTimer } from './utils'
 
 export interface BotDispatchRelayContext {
@@ -15,6 +15,7 @@ export interface BotDispatchRelayContext {
 
 export interface BotDispatchPayload {
   target_bot: string; chat_type: FeishuChatType; sender_name: string; thread_id?: string
+  sender_role?: SenderRole
   message_id: string; received_at: string; relay?: BotDispatchRelayContext
   conversation_key: string; request_id: string; text: string
 }
@@ -28,6 +29,7 @@ export function buildCacheFriendlyPayload(payload: BotDispatchPayload): BotDispa
     target_bot: payload.target_bot,
     chat_type: payload.chat_type,
     sender_name: payload.sender_name,
+    ...(payload.sender_role ? { sender_role: payload.sender_role } : {}),
     ...(payload.thread_id ? { thread_id: payload.thread_id } : {}),
     conversation_key: payload.conversation_key,
     ...(payload.relay ? { relay: payload.relay } : {}),

@@ -26,6 +26,7 @@ import {
   type BotProfileSnapshot,
   type BotSessionMode,
   type GroupReplyMode,
+  type GroupTriggerPolicy,
   type KnownWebhookBotInfo,
   type LocalOrcaBot,
   type SetupSnapshot
@@ -149,6 +150,28 @@ export function BotEditForm(props: {
             rows={2}
             onChange={(v) => updateEditDraft((d) => ({ ...d, allowedChatIds: v }))}
           />
+          {draft.groupReplyMode === 'owner-dm' ? (
+            <Text size="xs" muted>私聊回复仅限 Owner 触发，其他成员的 @ 将被忽略。切回群内回复后恢复群聊策略。</Text>
+          ) : (
+            <Stack gap="xs">
+              <Select
+                label="白名单群触发权限"
+                value={draft.groupTriggerPolicy ?? 'owner-only'}
+                options={[
+                  { value: 'owner-only', label: '仅 Owner' },
+                  { value: 'allowed-members', label: 'Owner 和指定成员' },
+                  { value: 'all-members', label: '群内全员' }
+                ]}
+                onChange={(v) => updateEditDraft((d) => ({ ...d, groupTriggerPolicy: v as GroupTriggerPolicy }))}
+              />
+              {draft.groupTriggerPolicy === 'allowed-members' ? (
+                <Textarea label="成员 open_id（逗号或换行分隔）" rows={2} placeholder="ou_xxxx"
+                  value={draft.allowedMemberOpenIds ?? ''}
+                  onChange={(v) => updateEditDraft((d) => ({ ...d, allowedMemberOpenIds: v }))} />
+              ) : null}
+              <Text size="xs" muted>成员需 @ 机器人。私聊、本地命令和群接力仅限 Owner。</Text>
+            </Stack>
+          )}
           <Switch
             label="白名单群内允许 Owner 免 @ 直接 /<BotName> 触发"
             checked={draft.allowGroupPrefixWithoutMention}
@@ -210,7 +233,8 @@ export function BotDetail(props: {
         ? '待私聊确认'
         : '未认主'
 
-  const groupPolicySummary = `${bot.groupReplyMode === 'owner-dm' ? 'Owner 私聊' : '群内引用回复'} · ${
+  const members = bot.groupTriggerPolicy === 'all-members' ? '全员' : bot.groupTriggerPolicy === 'allowed-members' ? '指定成员及 Owner' : '仅 Owner'
+  const groupPolicySummary = `${bot.groupReplyMode === 'owner-dm' ? '仅 Owner 私聊' : `群内引用回复 · ${members}`} · ${
     bot.allowedChatIds.length > 0 ? `${bot.allowedChatIds.length} 个白名单群` : '未设白名单'
   }`
 

@@ -6,6 +6,9 @@ export const LARK_OPEN_DOMAIN = 'https://open.larksuite.com'
 
 export type FeishuChatType = 'p2p' | 'group'
 export type GroupReplyMode = 'in-place' | 'owner-dm'
+export type GroupTriggerPolicy = 'owner-only' | 'allowed-members' | 'all-members'
+export type SenderRole = 'owner' | 'member'
+export const senderRoleLabel = (role?: SenderRole): string => role === 'member' ? '群成员' : 'Owner'
 export type BotSessionMode = 'chat' | 'new'
 export const DEFAULT_SESSION_MODE: BotSessionMode = 'chat'
 export type ConnectionState = 'offline' | 'connecting' | 'connected' | 'error'
@@ -59,6 +62,8 @@ export interface BotCoreFields {
   fastWebhookUrl?: string
   botRoutes: string
   allowedChatIds: string
+  groupTriggerPolicy?: GroupTriggerPolicy
+  allowedMemberOpenIds?: string
   allowGroupPrefixWithoutMention: boolean
   groupReplyMode: GroupReplyMode
   sessionMode?: BotSessionMode
@@ -335,6 +340,8 @@ export interface BridgeRequestRecord {
   conversationKey: string
   senderOpenId: string
   senderName: string
+  senderRole?: SenderRole
+  pairedOwnerOpenId?: string
   rawText: string
   promptText: string
   targetBot: string
@@ -451,6 +458,7 @@ export interface RequestSummary
     | 'conversationKey'
     | 'targetBot'
     | 'senderName'
+    | 'senderRole'
     | 'status'
     | 'outcome'
     | 'errorMessage'

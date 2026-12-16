@@ -43,6 +43,10 @@ class MemorySecrets implements SecretStore {
 }
 
 class RelayMockFeishuClient implements FeishuClient {
+  async resolveSenderName(id: string) {
+    if (id === 'ou_ann') return '小安'
+    throw new Error('permission denied')
+  }
   status: BotConnectionSnapshot
   onMessage?: FeishuMessageHandler
   onStatus?: FeishuStatusHandler
@@ -214,6 +218,38 @@ async function createRelayFixture(opts: {
 }
 
 describe('Group multi-bot controlled relay (internal handoff)', () => {
+  test('members retain identity, never relay, and cannot redirect replies into Owner DM', async () => {
+    const fx = await createRelayFixture()
+    try {
+      const botId = fx.coder.id
+      await fx.manager.updateBot({ botId, groupTriggerPolicy: 'all-members' })
+      const ask = (senderOpenId: string) => fx.manager.handleIncomingMessage(botId, makeGroupMsg({ senderOpenId, senderName: undefined }))
+      const first = await ask('ou_ann')
+      const payload = fx.dispatches[0].payload
+      assert.equal(payload.sender_name, '小安')
+      assert.equal(buildCacheFriendlyPayload(payload).sender_role, 'member')
+      assert.ok(payload.text.startsWith('发送人（群成员）："小安"'))
+      assert.equal(payload.relay, undefined)
+      assert.equal(fx.store.getRequest(first.requestId!)?.senderName, '小安')
+      assert.equal(fx.store.getRequest(first.requestId!)?.senderRole, 'member')
+      const done = await fx.manager.handleBotComplete({ requestId: first.requestId!, answer: '答复', relayTo: 'Reviewer' })
+      assert.equal(done.relay?.code, 'relay_unauthorized')
+      assert.equal(fx.dispatches.length, 1)
+      const client = fx.clients.get(botId)!
+      assert.equal(client.patchedCards.length, 1)
+      const pending = await ask('ou_unknown_1234')
+      assert.equal(fx.dispatches[1].payload.sender_name, 'ou_un…1234')
+      await fx.manager.updateBot({ botId, groupReplyMode: 'owner-dm' })
+      assert.equal((await ask('ou_ann')).reason, 'unauthorized_sender')
+      const blocked = await fx.manager.handleBotComplete({ requestId: pending.requestId!, answer: '不能私发' })
+      assert.equal(blocked.ok, false)
+      assert.equal(client.sentCards.length, 0)
+      assert.equal(fx.dispatches.length, 2)
+    } finally {
+      await fx.manager.dispose()
+    }
+  })
+
   test('supports multi-round group relay (Coder -> Reviewer -> Architect -> Coder), tracks chain/depth/root, and stops at max rounds', async () => {
     const fx = await createRelayFixture({ settings: { enableGroupRelay: true, groupRelayMaxRounds: 3 } })
     try {
@@ -279,6 +315,8 @@ describe('Group multi-bot controlled relay (internal handoff)', () => {
       assert.deepEqual(d1.relay?.relay_chain, ['Coder', 'Reviewer'])
       assert.equal(d1.relay?.can_relay, true)
       assert.ok(d1.text.includes('[Original Owner request]'))
+      assert.equal(d1.sender_name, 'Yak')
+      assert.equal(d1.sender_role, 'owner')
       assert.ok(d1.text.includes('请分析方案'))
       assert.ok(d1.text.includes('[Previous reply from Coder]'))
       assert.ok(d1.text.includes('已完成初版接口设计'))

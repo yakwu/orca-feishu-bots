@@ -51,6 +51,9 @@ export function normalizePanelDraft(raw: unknown, now = Date.now()): PanelDraftS
       clearBotRoutes: Boolean(raw.editDraft.clearBotRoutes), allowedChatIds: str(raw.editDraft.allowedChatIds),
       allowGroupPrefixWithoutMention: Boolean(raw.editDraft.allowGroupPrefixWithoutMention),
       groupReplyMode: raw.editDraft.groupReplyMode === 'owner-dm' ? 'owner-dm' : 'in-place',
+      groupTriggerPolicy: raw.editDraft.groupTriggerPolicy === 'allowed-members' || raw.editDraft.groupTriggerPolicy === 'all-members'
+        ? raw.editDraft.groupTriggerPolicy : 'owner-only',
+      allowedMemberOpenIds: str(raw.editDraft.allowedMemberOpenIds),
       sessionMode: raw.editDraft.sessionMode === 'new' ? 'new' : DEFAULT_SESSION_MODE,
       autoConnect: raw.editDraft.autoConnect !== false
     } as EditBotDraft

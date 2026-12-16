@@ -342,6 +342,11 @@ describe('Daily usage rollup, delta updates, and history maintenance', () => {
     const kw = queryRequests(records, [bot1, bot2], { keyword: 'middleware', timeRange: 'today' }, NOW)
     assert.equal(kw.total, 1)
     assert.equal(kw.items[0].requestId, 'req_a')
+    assert.equal(kw.items[0].senderRole, 'owner')
+    const member = makeRequest({ chatType: 'group', senderRole: 'member', senderName: '小安' })
+    const bySender = queryRequests([...records, member], [bot1, bot2], { keyword: '小安' }, NOW)
+    assert.equal(bySender.total, 1)
+    assert.equal(bySender.items[0].senderRole, 'member')
   })
 
   test('migrates legacy persisted PanelTab values to the new 2-tab MECE layout', () => {

@@ -24,6 +24,7 @@ import {
   usageRefreshingAtom
 } from './state'
 import { UsageView } from './usage-view'
+import { senderRoleLabel } from '../types'
 
 const SCENE_OPTIONS: readonly { value: RequestSceneFilter; label: string }[] = [
   { value: 'all', label: '全部场景' },
@@ -356,6 +357,7 @@ export function RequestFeed(props: { snapshot: BridgeSnapshot }) {
                       <Text size="xs" weight="semibold">{req.botName}</Text>
                       {showTargetBot ? <Text size="xs" muted>{`→ ${req.targetBot}`}</Text> : null}
                       <Text size="xs" muted>{sceneLabel(req)}</Text>
+                      {req.kind !== 'notify' ? <Text size="xs" truncate>{`${req.senderName} · ${senderRoleLabel(req.senderRole)}`}</Text> : null}
                     </Row>
                     <Row gap="xs" align="center">
                       {hasUsageTokens ? (

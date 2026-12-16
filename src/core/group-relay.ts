@@ -171,6 +171,7 @@ export function validateGroupRelayRequest(params: {
   // Re-verify origin authorization: only Owner-initiated / Owner-authorized group requests may spawn relays.
   if (
     !sourceOwnerState.ownerOpenId ||
+    sourceRecord.senderRole === 'member' ||
     sourceRecord.senderOpenId !== sourceOwnerState.ownerOpenId ||
     !splitAllowedChatIds(sourceBot.allowedChatIds).includes(sourceRecord.chatId)
   ) {
@@ -322,7 +323,7 @@ export function attachGroupRelayPromptContext(params: {
   env: RelayBotLookupEnv
 }): { text: string; relay?: BotDispatchRelayContext } {
   const { record, sourceBot, sourceOwnerState, promptBody, settings, env } = params
-  if (record.chatType !== 'group' || record.ownerDm || sourceBot.groupReplyMode === 'owner-dm') {
+  if (record.senderRole === 'member' || record.chatType !== 'group' || record.ownerDm || sourceBot.groupReplyMode === 'owner-dm') {
     return { text: promptBody }
   }
 

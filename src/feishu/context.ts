@@ -254,7 +254,7 @@ export async function buildMessageContext(params: {
 
 /** Neutralizes reserved fence markers inside untrusted reference data so they cannot escape framing. */
 export const neutralizeReferenceText = (text: string): string =>
-  normalizeLineBreaks(text).replace(/<<</g, '‹‹‹').replace(/>>>/g, '›››').replace(/\[(\s*owner\s+request\s*)\]/gi, '($1)')
+  normalizeLineBreaks(text).replace(/<<</g, '‹‹‹').replace(/>>>/g, '›››').replace(/\[(\s*(?:owner|member)\s+request\s*)\]/gi, '($1)')
 
 export interface PreparedPromptContext {
   prompt: string
@@ -270,10 +270,14 @@ export function preparePromptWithContext(params: {
   isBareMergeForward: boolean
   requestId: string
   thresholdRunes?: number
+  senderRole?: 'owner' | 'member'
 }): PreparedPromptContext {
   const { promptText, ctx, isBareMergeForward, requestId, thresholdRunes = LAZY_CONTEXT_THRESHOLD_RUNES } = params
   const blocks = [ctx.quoted, ctx.forwarded].filter((b): b is string => Boolean(b)).map(neutralizeReferenceText)
-  const task = isBareMergeForward ? BARE_FORWARD_TASK : promptText
+  const member = params.senderRole === 'member'
+  const header = member ? '[Member request]' : OWNER_REQUEST_HEADER
+  const forwardTask = member ? BARE_FORWARD_TASK.replaceAll('Owner', 'group member') : BARE_FORWARD_TASK
+  const task = isBareMergeForward ? forwardTask : promptText
   if (!blocks.length) return { prompt: task, refRunes: 0, messageCount: 0, inlined: true }
 
   const rawRefBody = blocks.join('\n')
@@ -283,7 +287,7 @@ export function preparePromptWithContext(params: {
 
   if (isBareMergeForward || refRunes <= thresholdRunes) {
     return {
-      prompt: [framedRef, '', OWNER_REQUEST_HEADER, task].join('\n'),
+      prompt: [framedRef, '', header, task].join('\n'),
       refRunes,
       messageCount,
       inlined: true
@@ -295,7 +299,7 @@ export function preparePromptWithContext(params: {
   const msgLabel = messageCount === 1 ? '1 msg' : `${messageCount} msgs`
   const pointer = `[RefContext: ${kind} ~${refRunes} runes, ${msgLabel}; call feishu(op="ctx", id="${requestId}") if needed]`
   return {
-    prompt: [pointer, '', OWNER_REQUEST_HEADER, task].join('\n'),
+    prompt: [pointer, '', header, task].join('\n'),
     lazyContext: framedRef,
     refRunes,
     messageCount,

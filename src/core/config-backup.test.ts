@@ -125,6 +125,7 @@ describe('Config backup export & import validation', () => {
       fastWebhookUrl: 'https://hooks.orca.local/fast-token',
       botRoutes: 'ReviewBot=https://hooks.orca.local/review-token\nOpsBot=https://hooks.orca.local/ops-token',
       allowedChatIds: 'oc_grp_1\noc_grp_2',
+      groupTriggerPolicy: 'allowed-members', allowedMemberOpenIds: 'ou_first\nou_second',
       allowGroupPrefixWithoutMention: true,
       groupReplyMode: 'owner-dm',
       sessionMode: 'new',
@@ -161,6 +162,9 @@ describe('Config backup export & import validation', () => {
     assert.deepEqual(exportedBot.allowedGroups, ['oc_grp_1', 'oc_grp_2'])
     assert.equal(exportedBot.allowGroupPrefixWithoutMention, true)
     assert.equal(exportedBot.groupReplyMode, 'owner-dm')
+    const restored = parseAndValidateConfigBackup(json).bots[0]
+    assert.equal(restored.groupTriggerPolicy, 'allowed-members')
+    assert.equal(restored.allowedMemberOpenIds, 'ou_first\nou_second')
     assert.equal(exportedBot.autoConnect, true)
     assert.deepEqual(exportedBot.owner, {
       ownerOpenId: 'ou_owner_real',
@@ -291,6 +295,10 @@ describe('Config backup export & import validation', () => {
       })
     )
     assert.equal(matchedOwner.bots[0].owner?.expectedOwnerAppId, 'cli_alpha')
+    assert.equal(matchedOwner.bots[0].groupTriggerPolicy, 'owner-only')
+    assert.equal(matchedOwner.bots[0].allowedMemberOpenIds, '')
+    assert.throws(() => parseAndValidateConfigBackup(wrap({ bots: [{ ...validBot, groupTriggerPolicy: 'anyone' }] })), /groupTriggerPolicy/)
+    assert.throws(() => parseAndValidateConfigBackup(wrap({ bots: [{ ...validBot, allowedMemberOpenIds: 'oc_chat' }] })), /allowedMemberOpenIds/)
     assert.throws(
       () => parseAndValidateConfigBackup(wrap({ bots: [{ ...validBot, groupReplyMode: 'broadcast' }] })),
       /groupReplyMode/

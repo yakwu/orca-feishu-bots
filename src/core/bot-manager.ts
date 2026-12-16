@@ -31,7 +31,7 @@ import {
   type UsageReportResult
 } from '../types'
 import { buildConfigBackup, parseAndValidateConfigBackup, serializeConfigBackup } from './config-backup'
-import { generatePairingCode } from './guard'
+import { generatePairingCode, normalizeMemberIds } from './guard'
 import { discoverLocalOrcaBots } from './orca-bots'
 import { repriceUsage } from './pricing'
 import { RequestEngine, type IncomingResult } from './request-engine'
@@ -251,6 +251,8 @@ export class BotManager {
       webhookUrl: input.webhookUrl?.trim() || this.resolveSavedWebhook(input.reuseWebhookFromBot ?? '', false),
       ...(fastWebhookUrl ? { fastWebhookUrl } : {}),
       botRoutes: input.botRoutes?.trim() ?? '', allowedChatIds: input.allowedChatIds?.trim() ?? '',
+      groupTriggerPolicy: input.groupTriggerPolicy ?? 'owner-only',
+      allowedMemberOpenIds: normalizeMemberIds(input.allowedMemberOpenIds),
       allowGroupPrefixWithoutMention: Boolean(input.allowGroupPrefixWithoutMention),
       groupReplyMode: input.groupReplyMode === 'owner-dm' ? 'owner-dm' : 'in-place',
       sessionMode: input.sessionMode === 'new' ? 'new' : DEFAULT_SESSION_MODE,
@@ -305,6 +307,8 @@ export class BotManager {
         ...(nextFastWebhookUrl ? { fastWebhookUrl: nextFastWebhookUrl } : {}),
         botRoutes: input.botRoutes !== undefined ? input.botRoutes.trim() : existing.botRoutes,
         allowedChatIds: input.allowedChatIds !== undefined ? input.allowedChatIds.trim() : existing.allowedChatIds,
+        groupTriggerPolicy: input.groupTriggerPolicy ?? existing.groupTriggerPolicy ?? 'owner-only',
+        allowedMemberOpenIds: normalizeMemberIds(input.allowedMemberOpenIds ?? existing.allowedMemberOpenIds),
         allowGroupPrefixWithoutMention: input.allowGroupPrefixWithoutMention ?? existing.allowGroupPrefixWithoutMention,
         groupReplyMode: input.groupReplyMode === 'owner-dm' || input.groupReplyMode === 'in-place' ? input.groupReplyMode : existing.groupReplyMode,
         sessionMode: nextSessionMode,

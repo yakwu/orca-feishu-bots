@@ -87,6 +87,7 @@ export const EMPTY_ADD_DRAFT: AddBotDraft = {
 export const EMPTY_EDIT_DRAFT: EditBotDraft = {
   ...EMPTY_ADD_DRAFT,
   clearWebhook: false, fastWebhookUrl: '', clearFastWebhook: false, botRoutes: '', clearBotRoutes: false, allowedChatIds: '',
+  groupTriggerPolicy: 'owner-only', allowedMemberOpenIds: '',
   allowGroupPrefixWithoutMention: false, groupReplyMode: 'in-place', sessionMode: DEFAULT_SESSION_MODE, autoConnect: true
 }
 export const EMPTY_ROUTE_DRAFT: AddRouteDraft = { botId: '', routeName: '', routeNameCustom: false, webhookUrl: '' }
@@ -155,6 +156,7 @@ const buildEditDraftFromBot = (bot: BotProfileSnapshot): EditBotDraft => ({
   ...EMPTY_EDIT_DRAFT,
   name: bot.name, appId: bot.appId, domain: bot.domain, targetBot: bot.targetBot,
   allowedChatIds: bot.allowedChatIds.join('\n'),
+  groupTriggerPolicy: bot.groupTriggerPolicy ?? 'owner-only', allowedMemberOpenIds: bot.allowedMemberOpenIds ?? '',
   allowGroupPrefixWithoutMention: bot.allowGroupPrefixWithoutMention,
   groupReplyMode: bot.groupReplyMode,
   sessionMode: bot.sessionMode ?? DEFAULT_SESSION_MODE,
@@ -795,6 +797,7 @@ export async function submitUpdateBot(botId: string): Promise<void> {
         ...(d.clearFastWebhook ? { fastWebhookUrl: '' } : d.fastWebhookUrl?.trim() ? { fastWebhookUrl: d.fastWebhookUrl.trim() } : {}),
         ...(d.clearBotRoutes ? { botRoutes: '' } : d.botRoutes.trim() ? { botRoutes: d.botRoutes.trim() } : {}),
         allowedChatIds: d.allowedChatIds, allowGroupPrefixWithoutMention: d.allowGroupPrefixWithoutMention,
+        groupTriggerPolicy: d.groupTriggerPolicy, allowedMemberOpenIds: d.allowedMemberOpenIds,
         groupReplyMode: d.groupReplyMode, sessionMode: d.sessionMode ?? DEFAULT_SESSION_MODE, autoConnect: d.autoConnect
       }),
     '已保存配置',

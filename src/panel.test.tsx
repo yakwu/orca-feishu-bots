@@ -1130,6 +1130,48 @@ describe('Feishu Bots declarative panel (MECE 2-Tab + iOS Push/Pop IA)', () => {
     assert.deepEqual(panel.refusals, [])
   })
 
+  test('uses the latest language when a delayed RPC fails or finishes pruning history', async () => {
+    const chinese = makeSnapshot({ bots: [SAMPLE_BOT], stats: { ...makeSnapshot().stats, totalBots: 1 } })
+    const english: BridgeSnapshot = { ...chinese, settings: { ...chinese.settings, language: 'en' } }
+    // post() settles after pending RPCs, so await it outside the request handler.
+    let languageChange: Promise<void> | undefined
+    const storage: StorageStats = {
+      requestCount: 4, activeRequestCount: 0, compactedRequestCount: 0, requestsBytes: 1600,
+      rollupDays: 5, rollupBuckets: 8, rollupBytes: 2000, dedupeCount: 10, dedupeBytes: 400,
+      bindingsCount: 3, bindingsBytes: 600, totalBytes: 4600
+    }
+    const host = mockHost({
+      requests: {
+        ...createMockDraftHandlers().requests,
+        'bridge.getSnapshot': () => english,
+        'history.stats': () => storage,
+        'bot.reconnect': async () => {
+          languageChange = panel!.post('bridge.snapshot', chinese)
+          await Promise.resolve()
+          throw new Error('Connection failed')
+        },
+        'history.prune': async () => {
+          languageChange = panel!.post('bridge.snapshot', english)
+          await Promise.resolve()
+          // The reply was built before the newer settings snapshot arrived.
+          return { beforeCount: 10, afterCount: 4, beforeBytes: 7000, afterBytes: 4600, freedBytes: 2400, affectedCount: 6, storage, snapshot: chinese }
+        }
+      }
+    })
+    panel = await mount(panelModule, { host })
+    await panel.press({ role: 'button', label: 'Data and connections' })
+    await panel.press({ role: 'button', text: 'Reconnect all bots' })
+    await languageChange
+    assert.ok(panel.find({ text: '请求失败，请重试。' }))
+    assert.equal(panel.find({ text: 'Connection failed' }), null)
+
+    await panel.press({ role: 'button', text: '清理 7 天前' })
+    await panel.press({ role: 'button', text: '确认清理' })
+    await languageChange
+    assert.ok(panel.find({ text: 'Cleanup of records older than 7 days complete. Records: 10 → 4. Freed 2.3 KB (Daily totals preserved)' }))
+    assert.ok(panel.find({ role: 'button', text: 'Delete older than 7 days' }))
+  })
+
   test('executes history compact, prune, and clear with inline two-step confirmation inside Tools subpage', async () => {
     const snap = makeSnapshot({
       bots: [SAMPLE_BOT],

@@ -323,8 +323,10 @@ function fallbackFilterSnapshotRequests(snap: BridgeSnapshot, filter: RequestFil
   }
 }
 
+const panelLanguage = () => resolveLanguage(read(snapshotAtom)?.settings.language)
+
 export function applySnapshot(snap: BridgeSnapshot): void {
-  if (resolveLanguage(read(snapshotAtom)?.settings.language) !== resolveLanguage(snap.settings.language)) {
+  if (panelLanguage() !== resolveLanguage(snap.settings.language)) {
     set(noticeAtom, null)
   }
   setLanguage(snap.settings.language)
@@ -420,21 +422,25 @@ async function rpcAction<T>(
   call: () => Promise<T>,
   opts?: { success?: string; applySnap?: (res: T) => BridgeSnapshot; after?: (res: T) => Promise<void> | void }
 ): Promise<T | undefined> {
-  const language = resolveLanguage(read(snapshotAtom)?.settings.language)
+  const language = panelLanguage()
   set(busyAtom, true)
   set(noticeAtom, null)
   try {
     const res = await call()
-    if (opts?.applySnap) applySnapshot(opts.applySnap(res))
+    if (opts?.applySnap) {
+      const snapshot = opts.applySnap(res)
+      const current = panelLanguage()
+      // A settings event can arrive while an older RPC snapshot is in flight.
+      applySnapshot(current === language ? snapshot : { ...snapshot, settings: { ...snapshot.settings, language: current } })
+    }
     await opts?.after?.(res)
-    if (opts?.success && language === resolveLanguage(read(snapshotAtom)?.settings.language)) {
+    if (opts?.success && language === panelLanguage()) {
       set(noticeAtom, { tone: 'success', text: opts.success })
     }
     return res
   } catch (err) {
-    if (language === resolveLanguage(read(snapshotAtom)?.settings.language)) {
-      set(noticeAtom, { tone: 'danger', text: errText(err) })
-    }
+    const text = language === panelLanguage() ? errText(err) : tr('Request failed. Try again.', '请求失败，请重试。')
+    set(noticeAtom, { tone: 'danger', text })
     return undefined
   } finally {
     set(busyAtom, false)
@@ -761,7 +767,6 @@ export async function runCompactHistory(): Promise<void> {
 }
 
 export async function runPruneHistory(retention: HistoryPruneRetention): Promise<void> {
-  const label = retention === '7d' ? tr('Cleanup of records older than 7 days', '清理 7 天前明细') : retention === '30d' ? tr('Cleanup of records older than 30 days', '清理 30 天前明细') : tr('Cleanup of closed requests', '清理已结束明细')
   await rpcAction(
     () => plugin.request('history.prune', { retention }),
     {
@@ -770,6 +775,9 @@ export async function runPruneHistory(retention: HistoryPruneRetention): Promise
         set(confirmHistoryActionAtom, null)
         set(storageStatsAtom, r.storage)
         set(requestQueryResultAtom, null)
+        const label = retention === 'all_settled'
+          ? tr('Cleanup of closed requests', '清理已结束明细')
+          : tr('Cleanup of records older than {0} days', '清理 {0} 天前明细', retention === '7d' ? 7 : 30)
         set(noticeAtom, { tone: 'success', text: formatMaintenanceNotice(label, r, tr('Daily totals preserved', '按天统计账本已保留')) })
       }
     }

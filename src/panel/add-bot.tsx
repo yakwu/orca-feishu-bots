@@ -96,7 +96,7 @@ export function AddBotForm(props: {
           <Stack gap="sm">
             <Input
               label={tr('Bot name', '机器人名称')}
-              value={draft.name}
+              value={locked ? reg.name ?? draft.name : draft.name}
               placeholder={tr('e.g. Coder Bot', '例如：Coder Bot')}
               disabled={locked}
               onChange={(v) => updateAddDraft((d) => ({ ...d, name: v }))}

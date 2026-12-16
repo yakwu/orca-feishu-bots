@@ -178,6 +178,7 @@ describe('worker activation, RPCs, commands, and registration', () => {
 
     const reg = await worker.request('registration.start', { name: 'QuickBot', targetBot: 'QuickOrca' })
     assert.equal(reg.state, 'waiting')
+    assert.equal(reg.name, 'QuickBot')
     assert.ok(reg.verificationUrl?.includes('USER99'))
 
     for (let i = 0; i < 30; i++) {
@@ -189,6 +190,7 @@ describe('worker activation, RPCs, commands, and registration', () => {
     const finalSnap = await worker.request('bridge.getSnapshot')
     assert.equal(finalSnap.registration.state, 'succeeded')
     assert.equal(finalSnap.bots.length, 1)
+    assert.equal(finalSnap.bots[0].name, 'QuickBot')
     assert.equal(finalSnap.bots[0].appId, 'cli_oneclick')
     assert.equal(finalSnap.bots[0].ownerStatus, 'awaiting_first_dm')
     assert.equal(finalSnap.bots[0].connection.state, 'connected')

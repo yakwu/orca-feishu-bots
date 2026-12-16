@@ -1414,7 +1414,12 @@ describe('PBT Suite (P1–P11): 15 Historical Bugs + 10 Audit Counterexamples', 
           assert.equal(outcome.ok, false)
           assert.equal(outcome.code, 'forbidden')
           assert.equal(r.client.replies.length, beforeReplies)
-          assert.equal(r.client.patches.length, beforePatches)
+          // 群聊撤权时，独立的 Owner 私聊队列仍可能完成派发并更新卡片。
+          for (const patch of r.client.patches.slice(beforePatches)) {
+            const request = r.store.listAllRequests().find(item => item.progressMessageId === patch.messageId)
+            assert.ok(m.ownerPaired && request?.chatType === 'p2p' && request.chatId === 'oc_dm_p10')
+            assert.ok(JSON.stringify(patch.card).includes(request.requestId))
+          }
           assert.equal(r.client.sentCards.length, beforeSent)
         }
       },

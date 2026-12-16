@@ -14,6 +14,7 @@ import type {
   FeishuStatusHandler
 } from '../feishu/types'
 import { DEFAULT_GLOBAL_SETTINGS, type BotConnectionSnapshot } from '../types'
+import { FeishuOpenApiClient } from '../feishu/openapi'
 import { parseAttachments, uploadAttachments } from './attachments'
 import { BotManager, type SecretStore } from './bot-manager'
 import { PAIRING_MAX_ATTEMPTS, PAIRING_TTL_MS } from './guard'
@@ -493,7 +494,7 @@ describe('BoundedCollection & BridgeStore storage quota', () => {
 describe('Feishu attachments', () => {
   test('rejects traversal, links, empty and oversized files before any upload', async () => {
     const dir = await realpath(await mkdtemp(join(tmpdir(), 'outbox-')))
-    const root = join(dir, 'files')
+    const root = join(dir, 'req_test')
     const client = new MockFeishuClient()
     try {
       await mkdir(root)
@@ -503,16 +504,108 @@ describe('Feishu attachments', () => {
       await writeFile(join(root, 'big'), 'a'.repeat(10 * 1024 * 1024 + 1))
       await symlink(join(dir, 'secret'), join(root, 'link'))
       await link(join(dir, 'secret'), join(root, 'hardlink'))
-      await symlink(root, join(dir, 'alias'))
-      const send = async (names: string[], path = root) => uploadAttachments(client, parseAttachments(names), 'job', () => {}, path)
+      await symlink(root, join(dir, 'req_alias'))
+      const send = async (names: string[], scope = 'req_test') => uploadAttachments(client, parseAttachments(names), 'job', () => {}, scope, dir)
       for (const name of ['../secret', '/tmp/a', 'a/b', 'a\\b', '.env', 'link', 'hardlink', 'empty', 'big']) {
         await assert.rejects(() => send(['file:ok', 'image:' + name]), /附件|文件名/)
       }
-      await assert.rejects(() => send(['file:ok'], join(dir, 'alias')), /读取失败/)
+      await assert.rejects(() => send(['file:ok'], 'req_alias'), /读取失败/)
       await assert.rejects(() => send(Array(6).fill('file:ok')), /5/)
       await assert.rejects(() => send(Array(3).fill('file:big')), /整批/)
       assert.deepEqual(client.uploads, [])
     } finally { await rm(dir, { recursive: true, force: true }) }
+  })
+
+  test('done and notify never widen delivery after unknown results or revoked authorization', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'feishu-guard-')))
+    const store = new BridgeStore(new MemoryStorage())
+    const client = new MockFeishuClient('ou_worker')
+    const manager = new BotManager({
+      store, attachmentRoot: root, secrets: new MemorySecrets(), clientFactory: () => client,
+      getSettings: () => DEFAULT_GLOBAL_SETTINGS,
+      dispatcher: { dispatch: async () => ({ accepted: true, statusCode: 200 }) }
+    })
+    try {
+      const bot = await manager.createBot({ name: 'Worker', appId: 'cli_guard', appSecret: 'mock', targetBot: 'WorkBot',
+        webhookUrl: 'https://hooks.local/mock', allowedChatIds: 'oc_guard' })
+      const { code } = await manager.createPairingCode(bot.id)
+      await manager.handleIncomingMessage(bot.id, makeMsg({ text: '/pair ' + code }))
+      const group = await manager.handleIncomingMessage(bot.id, makeMsg({ chatType: 'group', chatId: 'oc_guard',
+        messageId: 'om_guard', threadId: 'thread', text: '@_user_1 report',
+        mentions: [{ key: '@_user_1', openId: 'ou_worker', name: 'Worker' }] }))
+      const requestId = group.requestId!
+      const conversationKey = store.getRequest(requestId)!.conversationKey
+      for (const scope of [requestId, conversationKey]) {
+        await mkdir(join(root, scope))
+        await writeFile(join(root, scope, 'chart.png'), 'chart')
+      }
+      const attempts: { url: string; uuid?: string; reply_in_thread?: boolean }[] = []
+      let respond = async (): Promise<Response> => { throw new Error('response lost') }
+      const api = new FeishuOpenApiClient({
+        appId: 'mock', appSecret: 'mock', domain: 'https://feishu.invalid',
+        fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input)
+          if (url.includes('tenant_access_token')) return Response.json({ code: 0, tenant_access_token: 'mock' })
+          attempts.push({ url, ...JSON.parse(String(init?.body)) })
+          return respond()
+        }) as typeof fetch
+      })
+      Object.assign(client, { replyCard: api.replyCard, patchCard: api.patchCard.bind(api), sendCard: api.sendCard.bind(api) })
+      const attachments = parseAttachments(['inline:chart.png'])
+      const notify = () => manager.handleBotNotify({ conversationKey, text: '', attachments, runId: 'daily' })
+      const done = () => manager.handleBotComplete({ requestId, answer: '', attachments })
+      assert.equal((await notify()).ok, false)
+      assert.equal(attempts.length, 1)
+      assert.equal(attempts[0].reply_in_thread, true)
+      respond = async () => Response.json({ code: 230001 }, { status: 503 })
+      assert.equal((await notify()).ok, false)
+      assert.equal(attempts.length, 2)
+      assert.equal(attempts[0].uuid, attempts[1].uuid)
+      assert.ok(attempts.every(a => a.url.endsWith('/om_guard/reply')))
+      attempts.length = 0
+      respond = async () => { throw new Error('lost PATCH') }
+      assert.equal((await done()).ok, false)
+      assert.equal(attempts.length, 1)
+      assert.ok(attempts[0].url.endsWith('/messages/' + store.getRequest(requestId)!.progressMessageId))
+      for (const send of [notify, done]) {
+        for (const change of [{ groupReplyMode: 'owner-dm' as const }, { allowedChatIds: '' }]) {
+          attempts.length = 0
+          respond = async () => {
+            await manager.updateBot({ botId: bot.id, ...change })
+            return Response.json({ code: 230001 })
+          }
+          assert.equal((await send()).ok, false)
+          assert.equal(attempts.length, 1)
+          await manager.updateBot({ botId: bot.id, groupReplyMode: 'in-place', allowedChatIds: 'oc_guard' })
+        }
+      }
+      attempts.length = 0
+      respond = async () => {
+        await manager.updateBot({ botId: bot.id, allowedChatIds: '' })
+        return Response.json({ code: 99991663 })
+      }
+      assert.equal((await notify()).ok, false)
+      assert.equal(attempts.length, 1)
+      await manager.updateBot({ botId: bot.id, allowedChatIds: 'oc_guard' })
+      attempts.length = 0
+      respond = async () => {
+        if (attempts.length === 1) return Response.json({ code: 230001 })
+        throw new Error('lost fallback')
+      }
+      assert.equal((await notify()).ok, false)
+      assert.deepEqual(attempts.map(a => a.reply_in_thread), [true, false])
+      const originalUuid = attempts[0].uuid
+      assert.ok(originalUuid)
+      assert.equal(attempts[1].uuid, originalUuid)
+      attempts.length = 0
+      respond = async () => attempts.length === 1 ? Response.json({ code: 230001 }) : Response.json({ code: 0, data: { message_id: 'ok' } })
+      assert.equal((await notify()).ok, true)
+      assert.ok(attempts.every(a => a.uuid === originalUuid))
+      assert.deepEqual(attempts.map(a => a.reply_in_thread), [true, false])
+    } finally {
+      await manager.dispose()
+      await rm(root, { recursive: true, force: true })
+    }
   })
 
   test('resumes partial done and scheduled notify, preserves quotes, threads, owner routing and allowlist', async () => {
@@ -536,13 +629,14 @@ describe('Feishu attachments', () => {
       const done = { requestId, answer: '报告', attachments }
       assert.equal((await manager.handleBotComplete(done)).ok, false)
       assert.equal(store.getRequest(requestId)?.outcome, undefined)
-      await writeFile(join(root, 'chart.png'), 'chart')
-      await writeFile(join(root, 'report.pdf'), 'report')
+      await mkdir(join(root, requestId))
+      await writeFile(join(root, requestId, 'chart.png'), 'chart')
+      await writeFile(join(root, requestId, 'report.pdf'), 'report')
       client.failSendAt = 2
       const partial = await manager.handleBotComplete(done)
       assert.match(partial.message!, /1\/2/)
       assert.equal(client.patches.length, 0)
-      await rm(join(root, 'report.pdf'))
+      await rm(join(root, requestId, 'report.pdf'))
       assert.equal((await manager.handleBotComplete(done)).ok, true)
       assert.equal(client.uploads.length, 3)
       assert.deepEqual(client.media.map(m => m.type), ['image', 'file', 'file'])
@@ -552,6 +646,10 @@ describe('Feishu attachments', () => {
       assert.ok(JSON.stringify(client.patches[0].card).includes('"img_key":"image_3"'))
       assert.equal((await manager.handleBotComplete(done)).code, 'already_settled')
       const scheduled = { conversationKey, runId: 'daily-1', text: '', attachments: parseAttachments(['image:chart.png']) }
+      // A notification cannot pick up a file staged for done, even within the same conversation.
+      assert.equal((await manager.handleBotNotify(scheduled)).ok, false)
+      await mkdir(join(root, conversationKey))
+      await writeFile(join(root, conversationKey, 'chart.png'), 'chart')
       const [first, retry] = await Promise.all([manager.handleBotNotify(scheduled), manager.handleBotNotify(scheduled)])
       assert.equal(first.ok, true)
       assert.equal(first.notify_id, retry.notify_id)
@@ -562,7 +660,10 @@ describe('Feishu attachments', () => {
         messageId: 'om_group', threadId: 'thread', text: '@_user_1 report',
         mentions: [{ key: '@_user_1', openId: 'ou_worker', name: 'Worker' }] }))
       const groupKey = store.getRequest(group.requestId!)!.conversationKey
-      await writeFile(join(root, 'report.pdf'), 'report')
+      assert.equal((await manager.handleBotNotify({ ...scheduled, conversationKey: groupKey })).ok, false)
+      await mkdir(join(root, groupKey))
+      await writeFile(join(root, groupKey, 'report.pdf'), 'report')
+      await writeFile(join(root, groupKey, 'chart.png'), 'chart')
       const notify = { conversationKey: groupKey, attachments, text: '群报表' }
       client.failSendAt = 6
       assert.equal((await manager.handleBotNotify(notify)).ok, false)
@@ -572,6 +673,9 @@ describe('Feishu attachments', () => {
       assert.equal(client.media[5].uuid, client.media[6].uuid)
       assert.ok(JSON.stringify(client.replies.at(-1)?.card).includes('img_key'))
       await manager.updateBot({ botId: bot.id, groupReplyMode: 'owner-dm' })
+      assert.equal((await manager.handleBotComplete({ requestId: group.requestId!, answer: '', attachments: scheduled.attachments })).ok, false)
+      await mkdir(join(root, group.requestId!))
+      await writeFile(join(root, group.requestId!, 'chart.png'), 'chart')
       assert.equal((await manager.handleBotComplete({ requestId: group.requestId!, answer: '', attachments: scheduled.attachments })).ok, true)
       assert.deepEqual(client.media.at(-1)?.destination, { receiveIdType: 'open_id', receiveId: 'ou_owner_1' })
       await manager.updateBot({ botId: bot.id, allowedChatIds: '' })

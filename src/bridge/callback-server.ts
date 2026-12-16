@@ -82,7 +82,7 @@ const OP_TO_KIND: Record<string, CallbackKind> = {
 
 const attachmentSchema = {
   type: 'array', items: { type: 'string' }, maxItems: 5,
-  description: 'done/notify: ~/agent-output/feishu/ files as file:name, image:name or inline:name. notify id=unique run ID.'
+  description: '~/agent-output/feishu/<done id or notify ck>/ file:name, image:name or inline:name. notify id=unique run ID.'
 } as const
 
 export const COMPACT_MCP_TOOLS = [

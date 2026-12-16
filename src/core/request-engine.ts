@@ -27,6 +27,7 @@ import {
   authorizeRecordDelivery,
   buildRecordCard,
   deliverBotNotify,
+  deliveryGuard,
   deliverLateResult,
   deliverTerminalCard,
   ownerDmTargetFor,
@@ -652,7 +653,8 @@ export class RequestEngine {
           { chatId: relayRecord.chatId, anchorMessageId, replyInThread: Boolean(sourceRecord.threadId) },
           initialCard,
           relayRecord.requestId,
-          this.env.log
+          this.env.log,
+          deliveryGuard(this.deliveryEnv(), relayRecord, targetClient)
         )
         if (!sentReply.messageId) throw new Error('Feishu returned no message_id')
       } catch (err) {
@@ -797,12 +799,10 @@ export class RequestEngine {
       const client = env.getClient(record.botId)
       if (!client) return { ok: false, code: 'unavailable', message: '飞书未连接，请重连后重试。' }
       const ownerDm = resolveEffectiveOwnerDm(record, auth.bot, auth.ownerState)
-      const check = () => {
-        if (!authorizeRecordDelivery(env, { ...record, ownerDm }).ok || client !== env.getClient(record.botId)) throw new Error('投递权限或连接已变更。')
-      }
+      const check = deliveryGuard(env, { ...record, ownerDm }, client)
       let media
       try {
-        media = await uploadAttachments(client, attachments, signature, check, env.attachmentRoot)
+        media = await uploadAttachments(client, attachments, signature, check, record.requestId, env.attachmentRoot)
         check()
       } catch (err) { return { ok: false, code: 'delivery_failed', message: errText(err) } }
       const at = env.now()

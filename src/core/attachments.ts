@@ -25,7 +25,7 @@ export function parseAttachments(raw: unknown): Attachment[] {
     if (!match) throw new Error('附件格式为 image:文件名、file:文件名或 inline:文件名。')
     const name = match[2]
     if (name.startsWith('.') || name !== name.trim() || /[\/\\:\x00-\x1f\x7f]/u.test(name) || Buffer.from(name).length > 255) {
-      throw new Error('仅允许 ~/agent-output/feishu/ 下的非隐藏文件名。')
+      throw new Error('仅允许当前请求或会话发件目录中的非隐藏文件名。')
     }
     return { type: match[1] as Attachment['type'], name }
   })
@@ -66,9 +66,12 @@ async function readAttachment(root: string, item: Attachment, remaining: number)
 export const fingerprint = (parts: unknown[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex')
 
 export async function uploadAttachments(
-  client: FeishuClient, attachments: Attachment[], signature: string, check: () => void, root = OUTBOX
+  client: FeishuClient, attachments: Attachment[], signature: string, check: () => void, scope: string, base = OUTBOX
 ): Promise<Media> {
   if (!client.uploadMedia || !client.sendMedia) throw new Error('当前连接不支持附件。')
+  // The authenticated record chooses the namespace. Never accept a directory from the attachment argument.
+  if (!/^(req|conv)_[a-zA-Z0-9_-]+$/.test(scope)) throw new Error('附件目录标识无效。')
+  const root = join(base, scope)
   let remaining = 30 * MiB
   const files = []
   for (const item of attachments) {
@@ -86,7 +89,7 @@ export async function uploadAttachments(
   for (const { type, name, data } of files) {
     check()
     try {
-      const key = await client.uploadMedia(type === 'inline' ? 'image' : type, name, data)
+      const key = await client.uploadMedia(type === 'inline' ? 'image' : type, name, data, check)
       items.push({ type, key })
     } catch (err) {
       throw new Error(`附件 ${items.length + 1} 上传失败，尚未发送消息。${errText(err)}`)
@@ -108,7 +111,7 @@ export async function sendNativeAttachments(
     check()
     const uuid = fingerprint([id, index]).slice(0, 40)
     try {
-      const reply = await client.sendMedia!({ type, key, destination, uuid })
+      const reply = await client.sendMedia!({ type, key, destination, uuid }, check)
       media = { ...media, sent: index + 1, lastId: reply.messageId }
       await save(media)
     } catch (err) {

@@ -140,7 +140,11 @@ orca bot tools add "bun '$HOME/.orca-feishu-bots/mcp-bridge.ts'" \
 
 已有应用请在飞书开放平台为应用身份开通上传资源权限 `im:resource` 和发消息权限 `im:message:send_as_bot`，发布应用版本并完成租户授权。一键创建会申请这两项权限。升级后重新连接 Bot 的 MCP 服务以刷新工具参数。
 
-在运行 Orca 插件的主机上执行 `mkdir -p -m 700 ~/agent-output/feishu`。让生成任务将要分享的产物写入或复制到这个专用发件目录。插件宿主以 Node 运行，Bun stdio 桥只转发 MCP 参数。远端任务须先把产物传到该主机。目录由本机连接该插件的 Bot 共用，请只放允许分享的内容并在成功后清理。
+插件宿主以 Node 运行，Bun stdio 桥只转发 MCP 参数。在插件所在主机按以下规则创建发件子目录（权限建议为 `700`），把要分享的产物写入或复制到对应子目录，成功后清理。远端任务须先将产物传至该主机。
+
+- 普通回复使用 `~/agent-output/feishu/<request_id>/`，例如 `mkdir -p -m 700 "$HOME/agent-output/feishu/$request_id"`。
+- 定时或主动通知使用 `~/agent-output/feishu/<conversation_key>/`，同一会话的不同任务建议使用独立文件名。通知的执行 ID 只参与去重。
+- 插件根据已授权的请求或会话选择目录。附件参数只传文件名，父目录和其他请求、会话目录里的文件都无法通过当前调用取用。拥有本机文件系统权限的任务仍受操作系统账户权限约束。
 
 以下是 MCP 工具 `feishu` 的 `arguments`。正文 `t` 和 `attachments` 至少提供一项。普通回复沿用 Webhook 的 `request_id`，原生图片和文件引用原消息，正文及内嵌图片更新进度卡片。
 
@@ -155,7 +159,7 @@ orca bot tools add "bun '$HOME/.orca-feishu-bots/mcp-bridge.ts'" \
 ```
 
 - 每批 1 至 5 项，合计最多 30 MiB。`image:` 和 `inline:` 每张最多 10 MiB，使用飞书支持的图片格式，例如 PNG、JPEG。`file:` 按通用文件上传。只接受目录顶层普通文件的文件名，拒绝空文件、隐藏文件、链接、路径和 URL。
-- 先上传整批，再按列表顺序发送原生附件，最后发卡片。上传失败时可修正文件后重试。发送中断时用相同参数重试，插件复用上传标识并跳过已确认的附件。已记录的 `done` 也会在重连后续发。
+- 先上传整批，再按列表顺序发送原生附件，最后发卡片。上传失败时可修正文件后重试。仅在飞书明确拒绝、权限和目标复核通过后才允许回退。响应丢失时停止本次发送。发送中断时用相同参数重试，插件复用上传标识并跳过已确认的附件。已记录的 `done` 也会在重连后续发。
 - 带附件的 `notify` 按会话、执行 ID、正文和有序附件名去重。省略 ID 时窗口为 5 分钟，指定 ID 时依赖本地历史保留期。同名文件内容更新后请换新 ID。响应丢失或历史被清理时，跨越飞书 UUID 去重窗口的重试可能重复投递。
 - 老工具 `feishu_bots_complete`、`feishu_bots_notify` 以及 HTTP 回调 `/callback/complete`、`/callback/notify` 使用相同的 `attachments` 字段。网关把数组序列化为 JSON 字符串时也可解析。
 

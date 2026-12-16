@@ -71,9 +71,15 @@ export interface MediaMessage {
   destination: FeishuReceiveTarget | { messageId: string; replyInThread: boolean }
 }
 
+// Only a structured rejection permits a delivery fallback.
+export function explicitlyRejected(err: unknown): boolean {
+  const code = (err as { feishuCode?: unknown } | null)?.feishuCode
+  return typeof code === 'number' && Number.isInteger(code) && code > 0
+}
+
 export interface FeishuClient {
-  uploadMedia?(type: 'image' | 'file', name: string, data: Uint8Array<ArrayBuffer>): Promise<string>
-  sendMedia?(message: MediaMessage): Promise<FeishuReplyResult>
+  uploadMedia?(type: 'image' | 'file', name: string, data: Uint8Array<ArrayBuffer>, check?: () => void): Promise<string>
+  sendMedia?(message: MediaMessage, check?: () => void): Promise<FeishuReplyResult>
   start(onMessage: FeishuMessageHandler, onStatus?: FeishuStatusHandler): Promise<void>
   stop(): Promise<void>
   getStatus(): BotConnectionSnapshot
@@ -85,8 +91,8 @@ export interface FeishuClient {
     card: Record<string, unknown>
     replyInThread: boolean
     uuid?: string
-  }): Promise<FeishuReplyResult>
-  patchCard(messageId: string, card: Record<string, unknown>): Promise<void>
+  }, check?: () => void): Promise<FeishuReplyResult>
+  patchCard(messageId: string, card: Record<string, unknown>, check?: () => void): Promise<void>
   replyText(params: {
     messageId: string
     text: string
@@ -97,13 +103,6 @@ export interface FeishuClient {
     target: FeishuReceiveTarget
     card: Record<string, unknown>
     uuid?: string
-  }): Promise<{ messageId: string }>
+  }, check?: () => void): Promise<{ messageId: string }>
   getMessage(messageId: string, signal?: AbortSignal): Promise<FeishuMessageItem[]>
-}
-
-/** Derives a distinct <=50-char idempotency UUID when falling back from `reply_in_thread: true` to `false`. */
-export function fallbackReplyUuid(uuid: string | undefined): string | undefined {
-  if (!uuid) return undefined
-  const suffix = '-fb'
-  return `${uuid.slice(0, 50 - suffix.length)}${suffix}`
 }

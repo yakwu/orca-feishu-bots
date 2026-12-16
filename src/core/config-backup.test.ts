@@ -182,6 +182,9 @@ describe('Config backup export & import validation', () => {
     assert.ok(!json.includes('TOP_SECRET_DO_NOT_EXPORT_123'))
     assert.ok(!json.includes('appSecret'))
     assert.ok(!json.includes('999888'))
+    await manager.updateBot({ botId: bot.id, groupReplyMode: 'thread' })
+    const threaded = await manager.exportConfig()
+    assert.equal(parseAndValidateConfigBackup(threaded.json).bots[0].groupReplyMode, 'thread')
     await manager.dispose()
   })
 
@@ -485,7 +488,7 @@ describe('PanelDraftStore memory vs storage secret boundary', () => {
         clearBotRoutes: false,
         allowedChatIds: 'oc_grp_1',
         allowGroupPrefixWithoutMention: true,
-        groupReplyMode: 'owner-dm',
+        groupReplyMode: 'thread',
         autoConnect: true
       },
       importJsonDraft: '{"schemaVersion":1}',
@@ -519,6 +522,7 @@ describe('PanelDraftStore memory vs storage secret boundary', () => {
     const reloaded = restartedStore.get()
     assert.equal(reloaded?.addDraft?.name, 'DraftBot')
     assert.equal(reloaded?.addDraft?.appSecret, '')
+    assert.equal(reloaded?.editDraft?.groupReplyMode, 'thread')
     assert.equal(reloaded?.editDraft?.allowedChatIds, 'oc_grp_1')
     assert.equal(reloaded?.editDraft?.appSecret, '')
 

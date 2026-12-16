@@ -3,6 +3,7 @@
 import {
   DEFAULT_SESSION_MODE,
   FEISHU_OPEN_DOMAIN,
+  isGroupReplyMode,
   migratePanelTab,
   type AddBotDraft,
   type AddMode,
@@ -50,7 +51,7 @@ export function normalizePanelDraft(raw: unknown, now = Date.now()): PanelDraftS
       botRoutes: str(raw.editDraft.botRoutes),
       clearBotRoutes: Boolean(raw.editDraft.clearBotRoutes), allowedChatIds: str(raw.editDraft.allowedChatIds),
       allowGroupPrefixWithoutMention: Boolean(raw.editDraft.allowGroupPrefixWithoutMention),
-      groupReplyMode: raw.editDraft.groupReplyMode === 'owner-dm' ? 'owner-dm' : 'in-place',
+      groupReplyMode: isGroupReplyMode(raw.editDraft.groupReplyMode) ? raw.editDraft.groupReplyMode : 'in-place',
       groupTriggerPolicy: raw.editDraft.groupTriggerPolicy === 'allowed-members' || raw.editDraft.groupTriggerPolicy === 'all-members'
         ? raw.editDraft.groupTriggerPolicy : 'owner-only',
       allowedMemberOpenIds: str(raw.editDraft.allowedMemberOpenIds),

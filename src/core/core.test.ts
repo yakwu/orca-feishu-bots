@@ -687,8 +687,9 @@ describe('Feishu attachments', () => {
       assert.equal(client.media.length, 4)
       assert.deepEqual(client.media[3].destination, { receiveIdType: 'chat_id', receiveId: 'oc_dm_1' })
       assert.equal(client.sentCards.length, 0)
+      await manager.updateBot({ botId: bot.id, groupReplyMode: 'thread' })
       const group = await manager.handleIncomingMessage(bot.id, makeMsg({ chatType: 'group', chatId: 'oc_group',
-        messageId: 'om_group', threadId: 'thread', text: '@_user_1 report',
+        messageId: 'om_group', text: '@_user_1 report',
         mentions: [{ key: '@_user_1', openId: 'ou_worker', name: 'Worker' }] }))
       const groupKey = store.getRequest(group.requestId!)!.conversationKey
       assert.equal((await manager.handleBotNotify({ ...scheduled, conversationKey: groupKey })).ok, false)
@@ -703,6 +704,13 @@ describe('Feishu attachments', () => {
       assert.deepEqual(client.media[4].destination, { messageId: 'om_group', replyInThread: true })
       assert.equal(client.media[5].uuid, client.media[6].uuid)
       assert.ok(JSON.stringify(client.replies.at(-1)?.card).includes('img_key'))
+      const fileRequest = await manager.handleIncomingMessage(bot.id, makeMsg({ chatType: 'group', chatId: 'oc_group',
+        messageId: 'om_file', text: '@_user_1 chart', mentions: [{ key: '@_user_1', openId: 'ou_worker', name: 'Worker' }] }))
+      const fileId = fileRequest.requestId!
+      await mkdir(join(root, fileId))
+      await writeFile(join(root, fileId, 'chart.png'), 'chart')
+      assert.equal((await manager.handleBotComplete({ requestId: fileId, answer: '', attachments: scheduled.attachments })).ok, true)
+      assert.deepEqual(client.media.at(-1)?.destination, { messageId: 'om_file', replyInThread: true })
       await manager.updateBot({ botId: bot.id, groupReplyMode: 'owner-dm' })
       assert.equal((await manager.handleBotComplete({ requestId: group.requestId!, answer: '', attachments: scheduled.attachments })).ok, false)
       await mkdir(join(root, group.requestId!))
@@ -809,6 +817,59 @@ describe('BotManager: pairing, cross-bot union_id reuse, group modes, timeout la
     await manager.dispose()
   })
 
+  test('thread mode keeps mentions, follow-ups and callbacks together and leaves DMs alone', async () => {
+    const store = new BridgeStore(new MemoryStorage())
+    const client = new MockFeishuClient('ou_worker')
+    const manager = new BotManager({
+      store, secrets: new MemorySecrets(), clientFactory: () => client,
+      getSettings: () => DEFAULT_GLOBAL_SETTINGS,
+      dispatcher: { dispatch: async () => ({ accepted: true, statusCode: 200 }) }
+    })
+    try {
+      const bot = await manager.createBot({ name: 'Worker', appId: 'cli_thread', appSecret: 'mock', targetBot: 'WorkBot',
+        webhookUrl: 'https://hooks.local/mock', allowedChatIds: 'oc_group', groupReplyMode: 'thread' })
+      const { code } = await manager.createPairingCode(bot.id)
+      await manager.handleIncomingMessage(bot.id, makeMsg({ text: '/pair ' + code }))
+      const mention = (extra: Partial<FeishuIncomingMessage>) => manager.handleIncomingMessage(bot.id, makeMsg({
+        chatType: 'group', chatId: 'oc_group', text: '@_user_1 report',
+        mentions: [{ key: '@_user_1', openId: 'ou_worker', name: 'Worker' }], ...extra
+      }))
+      const reply = client.replyCard.bind(client)
+      client.replyCard = async params => ({ ...await reply(params), threadId: 'omt_created' })
+      const first = await mention({ messageId: 'om_start' })
+      const requestId = first.requestId!
+      const key = store.getRequest(requestId)!.conversationKey
+      assert.equal(client.replies.at(-1)?.messageId, 'om_start')
+      assert.equal(client.replies.at(-1)?.replyInThread, true)
+      assert.equal((await manager.handleBotProgress({ requestId, text: 'Working' })).ok, true)
+      assert.equal((await manager.handleBotComplete({ requestId, answer: 'Ready' })).ok, true)
+      assert.equal(client.patches.at(-1)?.messageId, store.getRequest(requestId)?.progressMessageId)
+      client.replyCard = reply
+      for (const ids of [{ threadId: 'omt_created' }, { rootId: 'om_start' }, { rootId: 'om_start', threadId: 'omt_created' }]) {
+        const next = await mention(ids)
+        assert.equal(store.getRequest(next.requestId!)?.conversationKey, key)
+        assert.equal(client.replies.at(-1)?.replyInThread, true)
+      }
+      await mention({ text: '@_user_1' })
+      assert.equal(client.replies.at(-1)?.kind, 'text')
+      assert.equal(client.replies.at(-1)?.replyInThread, true)
+      await mention({ text: '@_user_1 /help' })
+      assert.equal(client.replies.at(-1)?.kind, 'card')
+      assert.equal(client.replies.at(-1)?.replyInThread, true)
+      client.replyCard = async () => { throw new Error('initial card failed') }
+      const other = await mention({ messageId: 'om_other' })
+      assert.ok(store.getRequest(other.requestId!)!.conversationKey !== key)
+      client.replyCard = reply
+      assert.equal((await manager.handleBotFail({ requestId: other.requestId!, error: 'Failed' })).ok, true)
+      assert.equal(client.replies.at(-1)?.messageId, 'om_other')
+      assert.equal(client.replies.at(-1)?.replyInThread, true)
+      await manager.handleIncomingMessage(bot.id, makeMsg({ text: 'private' }))
+      assert.equal(client.replies.at(-1)?.replyInThread, false)
+    } finally {
+      await manager.dispose()
+    }
+  })
+
   test('group in-place (no new thread), owner-dm (zero trace + AppLink), prefix-without-mention, and lazy botOpenId', async () => {
     const storage = new MemoryStorage()
     const secrets = new MemorySecrets()
@@ -841,9 +902,9 @@ describe('BotManager: pairing, cross-bot union_id reuse, group modes, timeout la
       targetBot: 'CoderBot',
       webhookUrl: 'https://hooks.local/coder',
       allowedChatIds: 'oc_grp_1',
-      allowGroupPrefixWithoutMention: true,
-      groupReplyMode: 'in-place'
+      allowGroupPrefixWithoutMention: true
     })
+    assert.equal(bot.groupReplyMode, 'in-place')
     const { code } = await manager.createPairingCode(bot.id)
     await manager.handleIncomingMessage(bot.id, makeMsg({ chatId: 'oc_dm_owner', text: `/pair ${code}` }))
 

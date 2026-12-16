@@ -36,6 +36,7 @@ import {
   postNewCard,
   resolveEffectiveOwnerDm,
   sendOwnerDmCard,
+  shouldReplyInThread,
   type DeliveryEnv
 } from './request-flow'
 import { resolveBotRoutes } from './routes'
@@ -241,7 +242,7 @@ export class RequestEngine {
           } else if (decision.action === 'reply_only' && msg.chatType === 'group' && bot.groupReplyMode === 'owner-dm') {
             this.env.log(`owner-dm mode: suppressed group reply (${decision.reason})`)
           } else if (client) {
-            await client.replyText({ messageId: msg.messageId, text: decision.replyText, replyInThread: false, uuid })
+            await client.replyText({ messageId: msg.messageId, text: decision.replyText, replyInThread: msg.chatType === 'group' && bot.groupReplyMode === 'thread', uuid })
           }
           if (decision.action === 'pair_success') {
             this.env.onNotify?.(tr('Feishu Bots ({0}) paired', 'Feishu Bots ({0}) 已完成 Owner 认主', bot.name), tr('Owner: {0}', '已绑定 Owner: {0}', maskFeishuId(msg.senderOpenId) ?? 'Owner'))
@@ -262,6 +263,7 @@ export class RequestEngine {
     await this.env.store.upsertBinding({
       conversationKey: conv.conversationKey, botId: bot.id, appId: bot.appId, tenantAppScope: conv.tenantAppScope,
       chatId: msg.chatId, chatType: msg.chatType, threadOrRootId: conv.threadOrRootId, targetBot: record.targetBot,
+      ...(record.replyInThreadPreferred && record.threadId ? { threadId: record.threadId } : {}),
       lastRequestId: record.requestId, lastMessageId: msg.messageId, createdAt: existingBinding?.createdAt ?? currentNow, updatedAt: currentNow
     }).catch((err) => this.env.log(`binding update failed for ${record.requestId}: ${errText(err)}`))
     this.env.emitSnapshot()
@@ -280,10 +282,18 @@ export class RequestEngine {
     msg: FeishuIncomingMessage, decision: DispatchDecision, bot: BotProfile, ownerState: OwnerPairingState, currentNow: number
   ) {
     const timeoutMs = Math.max(5, this.env.getSettings().requestTimeoutSec) * 1000
-    const conv = buildConversationKey({
+    const threadMode = msg.chatType === 'group' && bot.groupReplyMode === 'thread'
+    // 飞书在首次回复后才分配 thread_id。先用话题根消息建立会话，再关联实际的 thread_id。
+    const initial = buildConversationKey({
       domain: bot.domain, botId: bot.id, appId: bot.appId, targetBot: decision.targetBot,
-      chatId: msg.chatId, chatType: msg.chatType, threadId: msg.threadId, rootId: msg.rootId, messageId: msg.messageId
+      chatId: msg.chatId, chatType: msg.chatType, rootId: msg.rootId, messageId: msg.messageId,
+      threadId: threadMode ? msg.rootId ?? msg.threadId ?? msg.messageId : msg.threadId
     })
+    const known = threadMode && msg.threadId
+      ? this.env.store.findThreadBinding(initial.tenantAppScope, msg.chatId, msg.threadId)
+      : undefined
+    const threadId = msg.threadId ?? (threadMode ? this.env.store.getBinding(initial.conversationKey)?.threadId : undefined)
+    const conv = known ?? initial
     const ownerDm = ownerDmTargetFor(msg, bot.groupReplyMode, ownerState)
     const isOwner = msg.senderOpenId === ownerState.ownerOpenId
     return {
@@ -293,7 +303,8 @@ export class RequestEngine {
         messageId: msg.messageId, chatId: msg.chatId, chatType: msg.chatType,
         ...(msg.rootId !== undefined ? { rootId: msg.rootId } : {}),
         ...(msg.parentId !== undefined ? { parentId: msg.parentId } : {}),
-        ...(msg.threadId !== undefined ? { threadId: msg.threadId } : {}),
+        ...(threadId ? { threadId } : {}),
+        ...(threadMode ? { replyInThreadPreferred: true } : {}),
         conversationKey: conv.conversationKey, senderOpenId: msg.senderOpenId,
         senderRole: isOwner ? 'owner' as const : 'member' as const,
         pairedOwnerOpenId: ownerState.ownerOpenId,
@@ -339,6 +350,7 @@ export class RequestEngine {
                 .finally(() => { if (this.pendingReactions.get(requestId) === rxPromise) this.pendingReactions.delete(requestId) })
             )
             const reply = await client.replyCard({ messageId: msg.messageId, card, replyInThread: decision.replyInThreadPreferred, uuid: requestId })
+            if (record.replyInThreadPreferred && reply.threadId) record.threadId = reply.threadId
             await this.env.store.updateRequest(requestId, (cur) => ({
               ...cur, progressMessageId: reply.messageId || cur.progressMessageId,
               threadId: reply.threadId ?? cur.threadId, repliedInThread: reply.repliedInThread, updatedAt: this.env.now()
@@ -384,7 +396,7 @@ export class RequestEngine {
     const dispatchRes = await this.env.dispatcher.dispatch({
       target_bot: targetBot, chat_type: msg.chatType, sender_name: displaySenderName(record.senderName),
       sender_role: record.senderRole,
-      thread_id: msg.threadId, message_id: msg.messageId, received_at: new Date(currentNow).toISOString(),
+      thread_id: record.threadId, message_id: msg.messageId, received_at: new Date(currentNow).toISOString(),
       ...(withRelay.relay ? { relay: withRelay.relay } : {}),
       conversation_key: record.conversationKey, request_id: requestId, text: withRelay.text
     }, { webhookUrl: useFastRoute ? fastUrl : decision.webhookUrl })
@@ -545,6 +557,7 @@ export class RequestEngine {
         chatType: 'group',
         rootId: sourceRecord.rootId ?? sourceRecord.messageId,
         parentId: anchorMessageId,
+        ...(sourceRecord.replyInThreadPreferred ? { replyInThreadPreferred: true } : {}),
         ...(sourceRecord.threadId !== undefined ? { threadId: sourceRecord.threadId } : {}),
         conversationKey: conv.conversationKey,
         senderOpenId: targetOwnerState.ownerOpenId!,
@@ -670,7 +683,7 @@ export class RequestEngine {
       try {
         sentReply = await postNewCard(
           targetClient,
-          { chatId: relayRecord.chatId, anchorMessageId, replyInThread: Boolean(sourceRecord.threadId) },
+          { chatId: relayRecord.chatId, anchorMessageId, replyInThread: shouldReplyInThread(sourceRecord) },
           initialCard,
           relayRecord.requestId,
           this.env.log,
@@ -861,6 +874,10 @@ export class RequestEngine {
       if (r.botId !== botId || r.kind === 'notify' || r.outcome || r.status === 'posted') return false
       if (r.chatId !== msg.chatId) return false
       if (msg.chatType === 'p2p') return true
+      if (r.replyInThreadPreferred) {
+        if (msg.threadId && r.threadId) return msg.threadId === r.threadId
+        return msg.rootId === (r.rootId ?? r.messageId)
+      }
       return msg.threadId ? r.threadId === msg.threadId : !r.threadId
     })
   }

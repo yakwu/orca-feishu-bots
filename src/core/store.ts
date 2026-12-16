@@ -738,6 +738,14 @@ export class BridgeStore {
     return b ? cloneBinding(b) : undefined
   }
 
+  findThreadBinding(scope: string, chatId: string, threadId: string): ConversationBinding | undefined {
+    for (const binding of this.bindingsMap.values()) {
+      if (binding.tenantAppScope === scope && binding.chatId === chatId && binding.threadId === threadId) {
+        return cloneBinding(binding)
+      }
+    }
+  }
+
   listBindings(): ConversationBinding[] {
     return Array.from(this.bindingsMap.values()).sort((a, b) => b.updatedAt - a.updatedAt).map(cloneBinding)
   }
@@ -1007,6 +1015,13 @@ export class BridgeStore {
       } catch (err) {
         if (snap) this.rollbackFailedFlush(snap, pendingDirty)
         throw err
+      }
+      if (updated.replyInThreadPreferred && updated.threadId && updated.threadId !== current.threadId) {
+        const binding = this.bindingsMap.get(updated.conversationKey)
+        if (binding) {
+          this.applyBindingInMemory({ ...binding, threadId: updated.threadId })
+          this.scheduleFlush()
+        }
       }
       return cloneRequest(updated)
     })

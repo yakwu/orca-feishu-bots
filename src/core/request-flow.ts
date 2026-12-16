@@ -1,4 +1,4 @@
-// Delivery helpers for Feishu cards: in-place quoted reply vs owner-dm private reply,
+// Delivery helpers for Feishu cards: quoted replies, threads and private owner replies,
 // terminal card patching/fallback, late post-timeout delivery, and proactive notify delivery.
 import { tr } from '../i18n'
 import { randomUUID } from 'node:crypto'
@@ -163,6 +163,10 @@ export async function sendOwnerDmCard(
   return client.sendCard({ target: { receiveIdType: 'open_id', receiveId: ownerDm.openId }, card, uuid }, check)
 }
 
+export function shouldReplyInThread(record: BridgeRequestRecord): boolean {
+  return Boolean(record.threadId || record.replyInThreadPreferred)
+}
+
 export async function postNewCard(
   client: FeishuClient,
   target: { chatId: string; anchorMessageId?: string; replyInThread: boolean },
@@ -214,8 +218,8 @@ async function deliverCardPatchOrNew(params: {
     const reply = effectiveOwnerDm
       ? { ...(await sendOwnerDmCard(client, effectiveOwnerDm, fallbackCard, uuid.slice(0, 50), env.log, check)), repliedInThread: false }
       : usePostNewFallback
-        ? await postNewCard(client, { chatId: record.chatId, anchorMessageId: record.messageId, replyInThread: Boolean(record.threadId) }, fallbackCard, uuid, env.log, check)
-        : await client.replyCard({ messageId: record.messageId, card: fallbackCard, replyInThread: Boolean(record.threadId), uuid: uuid.slice(0, 50) }, check)
+        ? await postNewCard(client, { chatId: record.chatId, anchorMessageId: record.messageId, replyInThread: shouldReplyInThread(record) }, fallbackCard, uuid, env.log, check)
+        : await client.replyCard({ messageId: record.messageId, card: fallbackCard, replyInThread: shouldReplyInThread(record), uuid: uuid.slice(0, 50) }, check)
     if (!reply.messageId) return { ok: false, error: tr('Feishu returned no message_id', '飞书未返回 message_id') }
     return { ok: true, reply, patched: false }
   } catch (err) {
@@ -268,7 +272,7 @@ export async function deliverTerminalCard(env: DeliveryEnv, staged: BridgeReques
     const target = { ...staged, ownerDm: effectiveOwnerDm }
     const destination = effectiveOwnerDm
       ? { receiveIdType: 'open_id' as const, receiveId: effectiveOwnerDm.openId }
-      : { messageId: staged.messageId, replyInThread: Boolean(staged.threadId) }
+      : { messageId: staged.messageId, replyInThread: shouldReplyInThread(staged) }
     try {
       const media = await sendNativeAttachments(client, staged.requestId, staged.media, destination,
         deliveryGuard(env, target, client), async state => {
@@ -285,7 +289,7 @@ export async function deliverTerminalCard(env: DeliveryEnv, staged: BridgeReques
   )
   const canPatch = Boolean(staged.progressMessageId && (!effectiveOwnerDm || staged.ownerDm))
   const sent = nativeId && !canPatch && !staged.finalAnswer && !images?.length
-    ? { ok: true as const, reply: { messageId: nativeId, repliedInThread: Boolean(staged.threadId && !effectiveOwnerDm) }, patched: false }
+    ? { ok: true as const, reply: { messageId: nativeId, repliedInThread: shouldReplyInThread(staged) && !effectiveOwnerDm }, patched: false }
     : await deliverCardPatchOrNew({
         env, client, record: staged, effectiveOwnerDm, canPatch,
         patchCard: card, fallbackCard: card, uuid: `${staged.requestId}-${outcome}`, usePostNewFallback: Boolean(staged.deliveredLate)
@@ -295,6 +299,7 @@ export async function deliverTerminalCard(env: DeliveryEnv, staged: BridgeReques
   const postedAt = env.now()
   await env.store.updateRequest(staged.requestId, (cur) => ({
     ...cur, status: 'posted', media: undefined, ownerDm: effectiveOwnerDm ?? cur.ownerDm,
+    ...(cur.replyInThreadPreferred && sent.reply.threadId ? { threadId: sent.reply.threadId } : {}),
     replyMessageId: sent.reply.messageId, repliedInThread: sent.reply.repliedInThread ?? cur.repliedInThread,
     deliveryError: undefined, deliveryBlocked: undefined, postedAt, updatedAt: postedAt
   }))
@@ -348,6 +353,7 @@ export async function deliverLateResult(
       finalAnswer: detail.finalAnswer ?? cur.finalAnswer,
       errorMessage: outcome === 'completed' ? undefined : detail.errorMessage,
       deliveredLate: true, deliveryError: undefined, deliveryBlocked: undefined,
+      ...(cur.replyInThreadPreferred && sent.reply.threadId ? { threadId: sent.reply.threadId } : {}),
       replyMessageId: sent.reply.messageId || cur.replyMessageId, repliedInThread: sent.reply.repliedInThread,
       completedAt: at, postedAt: at, updatedAt: at
     }))

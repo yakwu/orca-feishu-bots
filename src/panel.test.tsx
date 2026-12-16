@@ -155,6 +155,29 @@ describe('Feishu Bots declarative panel (MECE 2-Tab + iOS Push/Pop IA)', () => {
     assert.ok(panel.find({ text: /authorization link expired/ }))
   })
 
+  test('switches language in Tools and follows system settings while open', async () => {
+    const snap = makeSnapshot()
+    const changes: string[] = []
+    const host = mockHost({ requests: {
+      ...createMockDraftHandlers().requests,
+      'bridge.getSnapshot': () => snap,
+      'settings.setLanguage': ({ language }) => {
+        changes.push(language)
+        return { ...snap, settings: { ...snap.settings, language } }
+      }
+    } })
+    panel = await mount(panelModule, { host })
+    await panel.press({ role: 'button', label: '数据与连接工具' })
+    assert.equal(panel.valueOf({ label: '语言' }), 'zh-CN')
+    await panel.select({ label: '语言' }, 'en')
+    assert.equal(panel.valueOf({ label: 'Language' }), 'en')
+    assert.ok(panel.find({ label: 'Group relay' }))
+    await panel.post('bridge.snapshot', snap)
+    assert.equal(panel.valueOf({ label: '语言' }), 'zh-CN')
+    assert.ok(panel.find({ label: '群聊多机器人接力' }))
+    assert.deepEqual(changes, ['en'])
+  })
+
   test('renders empty state, creates a bot via manual add form, and lands on detail view', async () => {
     let snap = makeSnapshot()
     let createdPayload: CreateBotInput | undefined

@@ -1,5 +1,5 @@
 // Thin trusted-worker assembly layer for Orca Feishu Bots (`feishu-bots`).
-import { resolveLanguage, setLanguage, tr } from './i18n'
+import { isLanguage, resolveLanguage, setLanguage, tr } from './i18n'
 import type { Disposable, OrcaWorkerApi } from 'orca/worker'
 import { defaultRuntimeDescriptorPath, LocalCallbackServer } from './bridge/callback-server'
 import { BotManager, type FeishuClientFactory } from './core/bot-manager'
@@ -265,6 +265,17 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     panels.handle('requests.query', (i) => manager.queryRequests(i)),
     panels.handle('usage.report', (i) => manager.getUsageReport(i)),
     panels.handle('usage.refresh', (i) => manager.refreshUsage(i)),
+    panels.handle('settings.setLanguage', async (input) => {
+      const language = input?.language
+      if (!isLanguage(language)) throw new Error(tr('Unsupported language', '不支持该语言'))
+      await orca.settings.set('language', language)
+      if (settings.language !== language) {
+        settings = { ...settings, language }
+        setLanguage(language)
+        manager.emitSnapshot({ immediate: true })
+      }
+      return manager.getSnapshot()
+    }),
     panels.handle('settings.setUsageAttribution', async ({ enabled }) => {
       const nextEnabled = Boolean(enabled)
       await orca.settings.set('enableUsageAttribution', nextEnabled)

@@ -3,8 +3,12 @@ export type Language = 'en' | 'zh-CN'
 // Orca runs the panel and worker in separate contexts. Each follows the same settings snapshot.
 let language: Language = 'en'
 
+export function isLanguage(value: unknown): value is Language {
+  return value === 'en' || value === 'zh-CN'
+}
+
 export function resolveLanguage(value: unknown): Language {
-  return value === 'zh-CN' ? 'zh-CN' : 'en'
+  return isLanguage(value) ? value : 'en'
 }
 
 export function setLanguage(value: unknown): void {

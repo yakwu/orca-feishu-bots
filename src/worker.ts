@@ -189,12 +189,13 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     cancelRegistration()
     const ctrl = new AbortController()
     registrationAbort = ctrl
-    registrationState = { state: 'starting', targetBotId: input?.botId }
+    const name = input?.name?.trim() ?? ''
+    registrationState = { state: 'starting', targetBotId: input?.botId, name }
     manager.emitSnapshot()
     try {
-      const targetBotName = input?.targetBot?.trim() || input?.name?.trim() || 'OrcaBot'
+      const targetBotName = input?.targetBot?.trim() || name || 'OrcaBot'
       const pending = await registrationClient.begin({
-        addons: buildMinimalAddons(), appName: input?.name?.trim() || `${targetBotName} (Orca)`,
+        addons: buildMinimalAddons(), appName: name || `${targetBotName} (Orca)`,
         appDescription: tr('Orca Feishu Bots bridge assistant', 'Orca 飞书机器人桥接助手'), source: 'orca-feishu-bots', signal: ctrl.signal,
         onStatus: (s) => {
           if (registrationAbort !== ctrl) return
@@ -205,7 +206,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         }
       })
       registrationState = {
-        state: 'waiting', targetBotId: input?.botId, verificationUrl: pending.verificationUrl,
+        state: 'waiting', targetBotId: input?.botId, name, verificationUrl: pending.verificationUrl,
         expiresAt: pending.expiresAt, intervalMs: pending.intervalMs, brand: 'feishu'
       }
       manager.emitSnapshot()
@@ -218,7 +219,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         const profile = existing
           ? await manager.updateBot({ botId: existing.id, appId: result.appId, appSecret: result.appSecret, domain }, { deferConnect: true })
           : await manager.createBot({
-              name: input?.name?.trim() || targetBotName, appId: result.appId, appSecret: result.appSecret,
+              name: name || targetBotName, appId: result.appId, appSecret: result.appSecret,
               domain, targetBot: targetBotName, webhookUrl: input?.webhookUrl?.trim() ?? '',
               ...(input?.reuseWebhookFromBot?.trim() ? { reuseWebhookFromBot: input.reuseWebhookFromBot.trim() } : {}),
               autoConnect: true

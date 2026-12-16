@@ -357,6 +357,46 @@ describe('Feishu Bots declarative panel (MECE 2-Tab + iOS Push/Pop IA)', () => {
     assert.deepEqual(panel.refusals, [])
   })
 
+  test('shows the submitted name after leaving quick setup and remounting while approval is pending', async () => {
+    const snap = makeSnapshot({ bots: [SAMPLE_BOT] })
+    const drafts = createMockDraftHandlers()
+    const makeHost = () => mockHost({ requests: {
+      ...drafts.requests,
+      'bridge.getSnapshot': () => snap,
+      'registration.start': ({ name }) => {
+        snap.registration = { state: 'waiting', name, verificationUrl: 'https://example.com/approve' }
+        return snap.registration
+      }
+    } })
+
+    panel = await mount(panelModule, { host: makeHost() })
+    await panel.press({ role: 'button', label: '添加机器人' })
+    await panel.type({ label: '机器人名称' }, '研发助手', { replace: true })
+    await panel.press({ role: 'button', text: '生成飞书创建链接' })
+    assert.ok(panel.find({ role: 'button', text: '打开飞书授权页' }))
+    await panel.press({ role: 'button', text: '← 返回' })
+    await panel.unmount()
+    assert.equal(drafts.getState()?.addDraft, undefined)
+
+    panel = await mount(panelModule, { host: makeHost() })
+    await panel.press({ role: 'button', label: '添加机器人' })
+    assert.equal(panel.find({ type: 'Callout' })?.props.title, '等待飞书确认')
+    assert.equal(panel.find({ type: 'Input', label: '机器人名称' })?.props.value, '研发助手')
+    await panel.post('bridge.snapshot', { ...snap, settings: { ...snap.settings, language: 'en' } })
+    assert.equal(panel.find({ type: 'Callout' })?.props.title, 'Waiting for Feishu approval')
+    assert.equal(panel.find({ type: 'Input', label: 'Bot name' })?.props.value, '研发助手')
+
+    const created = { ...SAMPLE_BOT, id: 'bot_2', name: '研发助手', appId: 'cli_new' }
+    await panel.post('bridge.snapshot', {
+      ...snap,
+      bots: [SAMPLE_BOT, created],
+      registration: { state: 'succeeded', createdBotId: created.id, createdAppId: created.appId }
+    })
+    assert.equal(panel.find({ type: 'Callout' })?.props.title, '创建成功')
+    await panel.press({ role: 'button', text: '查看详情' })
+    assert.ok(panel.find({ text: created.name }))
+  })
+
   test('opens verification URL via shell.openExternal and migrates legacy requests tab to activity feed', async () => {
     const snap = makeSnapshot({
       bots: [SAMPLE_BOT],
@@ -401,6 +441,7 @@ describe('Feishu Bots declarative panel (MECE 2-Tab + iOS Push/Pop IA)', () => {
 
     // Open transient Add subpage via top-bar `+` icon and open verification URL
     await panel.press({ role: 'button', label: '添加机器人' })
+    assert.equal(panel.find({ type: 'Input', label: '机器人名称' })?.props.value, '')
     await panel.press({ role: 'button', text: '打开飞书授权页' })
     assert.equal(host.callsOf('shell.openExternal').length, 1)
 

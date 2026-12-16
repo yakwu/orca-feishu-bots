@@ -432,6 +432,7 @@ export type RegistrationState = 'idle' | 'starting' | 'waiting' | 'succeeded' | 
 
 export interface RegistrationSnapshot {
   state: RegistrationState
+  name?: string
   targetBotId?: string
   verificationUrl?: string
   expiresAt?: number

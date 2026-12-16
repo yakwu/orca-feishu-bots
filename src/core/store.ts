@@ -1028,6 +1028,10 @@ export class BridgeStore {
       const current = this.requestsMap.get(requestId)
       if (!current) return null
       const updated = compactRequest(updater(cloneRequest(current)))
+      // 恢复依赖 queued 重建锚点。先写完绑定分片和根索引，再移除这份恢复信息。
+      if (current.queued && !updated.queued && (this.dirtyBindingsRoot || this.dirtyBindingShards.has(shardOf(current.conversationKey)))) {
+        await this.flushLocked()
+      }
       // Snapshot only when this call awaits a flush (superset of the branches below); coalesced writes never throw here.
       const queueChanged = Boolean(current.queued) !== Boolean(updated.queued) ||
         Boolean(updated.queued && current.progressMessageId !== updated.progressMessageId)

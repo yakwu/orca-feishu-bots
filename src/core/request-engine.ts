@@ -107,6 +107,7 @@ export class RequestEngine {
   private readonly withRequestLock = createKeyedSerialQueue()
   private readonly selectRequests = createSerialQueue()
   private readonly starting = new Map<string, Promise<IncomingResult>>()
+  private readonly cancelling = new Set<string>()
   private readonly preparingRequestIds = new Set<string>()
   private readonly lateDeliveries = new Set<string>()
   private readonly pendingReactions = new Map<string, Promise<string | null>>()
@@ -386,7 +387,7 @@ export class RequestEngine {
         conversations.add(conversationKey)
         const target = r.targetBot.toLowerCase()
         const count = counts.get(target) ?? 0
-        if (count >= limit || this.preparingRequestIds.has(requestId) || r.deadlineAt <= this.env.now()) continue
+        if (this.cancelling.has(requestId) || count >= limit || this.preparingRequestIds.has(requestId) || r.deadlineAt <= this.env.now()) continue
         if (this.env.getClient(r.botId)?.getStatus().state !== 'connected') continue
         counts.set(target, count + 1)
         const task = this.dispatchQueued(r).catch(async err => {
@@ -421,7 +422,7 @@ export class RequestEngine {
     const timeoutMs = Math.max(5, this.env.getSettings().requestTimeoutSec) * 1000
     const webhookUrl = await this.withRequestLock(requestId, async () => {
       const current = this.env.store.getRequest(requestId)
-      if (this.disposed || !current?.queued || current.deadlineAt <= this.env.now()) return
+      if (this.disposed || this.cancelling.has(requestId) || !current?.queued || current.deadlineAt <= this.env.now()) return
       const auth = authorizeRecordDelivery(this.deliveryEnv(), record)
       if (!auth.ok || auth.bot.appId !== record.appId ||
           (record.pairedOwnerOpenId && record.pairedOwnerOpenId !== auth.ownerState.ownerOpenId)) {
@@ -450,7 +451,7 @@ export class RequestEngine {
       this.scheduleTimeout(requestId, timeoutMs)
       return (queued.fast && auth.bot.fastWebhookUrl?.trim()) || route.webhookUrl
     })
-    if (webhookUrl === undefined || this.disposed || this.isSettled(requestId)) {
+    if (webhookUrl === undefined || this.disposed || this.cancelling.has(requestId) || this.isSettled(requestId)) {
       this.lazyContexts.delete(requestId)
       return { handled: true, reason: 'already_settled', requestId }
     }
@@ -470,7 +471,7 @@ export class RequestEngine {
       thread_id: record.threadId, message_id: messageId, received_at: new Date(record.createdAt).toISOString(),
       ...(withRelay.relay ? { relay: withRelay.relay } : {}),
       conversation_key: record.conversationKey, request_id: requestId, text: withRelay.text
-    }, { webhookUrl, shouldStop: () => this.disposed || this.isSettled(requestId) })
+    }, { webhookUrl, shouldStop: () => this.disposed || this.cancelling.has(requestId) || this.isSettled(requestId) })
 
     if (!dispatchRes.accepted) {
       return this.withRequestLock(requestId, async (): Promise<IncomingResult> => {
@@ -943,11 +944,17 @@ export class RequestEngine {
     } else if (cmd === 'cancel') {
       title = tr('Cancel requests', '取消请求')
       const targets = this.findActiveConversationRequests(bot.id, msg)
-      const cancelledIds: string[] = []
-      // 先停止队尾，避免停止队首时启动同批等待项。
-      for (const req of targets.reverse()) {
-        if (await this.stopRequest(req.requestId)) cancelledIds.push(req.requestId)
-      }
+        .map(req => req.requestId).filter(id => !this.cancelling.has(id))
+      // 在第一次等待前拦住整批，包括已选中、正在准备上下文的请求。
+      for (const id of targets) this.cancelling.add(id)
+      const stopped = await Promise.all(targets.map(async id => {
+        try {
+          return await this.stopRequest(id)
+        } finally {
+          this.cancelling.delete(id)
+        }
+      }))
+      const cancelledIds = targets.filter((_, index) => stopped[index])
       if (cancelledIds.length > 0) this.env.emitSnapshot()
       markdown = cancelledIds.length > 0
         ? tr('Active requests canceled in this chat: **{0}**\n{1}', '已取消当前会话的 **{0}** 条进行中请求：\n{1}', cancelledIds.length, cancelledIds.map((id) => `- \`${id}\``).join('\n'))

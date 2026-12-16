@@ -867,6 +867,67 @@ describe('BotManager: pairing, cross-bot union_id reuse, group modes, timeout la
     } finally { await manager.dispose() }
   })
 
+  test('批量取消时队尾卡片更新阻塞，队首完成也不会派发等待项', async () => {
+    const store = new BridgeStore(new MemoryStorage())
+    const client = new MockFeishuClient('ou_worker')
+    const calls: string[] = []
+    const manager = new BotManager({
+      store, secrets: new MemorySecrets(), clientFactory: () => client, getSettings: () => DEFAULT_GLOBAL_SETTINGS,
+      dispatcher: { dispatch: async payload => { calls.push(payload.message_id); return { accepted: true } } }
+    })
+    let release!: () => void, entered!: () => void
+    const blocked = new Promise<void>(resolve => { release = resolve })
+    const patchStarted = new Promise<void>(resolve => { entered = resolve })
+    try {
+      const bot = await manager.createBot({ name: 'Worker', appId: 'cli_batch', appSecret: 'mock', targetBot: 'WorkBot',
+        webhookUrl: 'https://hooks.local/mock' })
+      await store.saveOwnerState(bot.id, { ownerOpenId: 'ou_owner_1', ownerDmChatId: 'oc_dm_1' })
+      const send = (messageId: string) => manager.handleIncomingMessage(bot.id, makeMsg({ messageId }))
+      const first = await send('A')
+      const second = await send('B')
+      const third = await send('C')
+      const tailCard = store.getRequest(third.requestId!)!.progressMessageId
+      client.patchCard = async id => {
+        if (id === tailCard) { entered(); await blocked }
+      }
+      const cancelling = manager.handleIncomingMessage(bot.id, makeMsg({ text: '/cancel' }))
+      await patchStarted
+      await manager.handleBotComplete({ requestId: first.requestId!, answer: 'done' })
+      await store.flush()
+      release()
+      await cancelling
+      assert.deepEqual(calls, ['A'])
+      assert.equal(store.getRequest(second.requestId!)?.stopped, true)
+      assert.equal(store.getRequest(third.requestId!)?.stopped, true)
+    } finally { release(); await manager.dispose() }
+  })
+
+  test('出队时重启可读取最新的会话锚点', async () => {
+    const storage = new MemoryStorage()
+    const store = new BridgeStore(storage)
+    const anchors: Array<string | undefined> = []
+    const manager = new BotManager({
+      store, secrets: new MemorySecrets(), clientFactory: () => new MockFeishuClient('ou_worker'),
+      getSettings: () => DEFAULT_GLOBAL_SETTINGS,
+      dispatcher: { dispatch: async payload => {
+        const restored = new BridgeStore(storage)
+        await restored.load()
+        anchors.push(restored.getBinding(payload.conversation_key)?.lastMessageId)
+        return { accepted: true }
+      } }
+    })
+    try {
+      const bot = await manager.createBot({ name: 'Worker', appId: 'cli_anchor', appSecret: 'mock', targetBot: 'WorkBot',
+        webhookUrl: 'https://hooks.local/mock' })
+      await store.saveOwnerState(bot.id, { ownerOpenId: 'ou_owner_1', ownerDmChatId: 'oc_dm_1' })
+      for (const messageId of ['first', 'latest']) {
+        const result = await manager.handleIncomingMessage(bot.id, makeMsg({ messageId }))
+        await manager.handleBotComplete({ requestId: result.requestId!, answer: 'OK' })
+      }
+      assert.deepEqual(anchors, ['first', 'latest'])
+    } finally { await manager.dispose() }
+  })
+
   test('重启保留已派发名额和等待顺序，超时释放队首，取消等待项不会再次派发', async () => {
     const storage = new MemoryStorage(), secrets = new MemorySecrets()
     const calls: string[] = []

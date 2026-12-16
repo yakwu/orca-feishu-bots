@@ -1,7 +1,7 @@
 // Feishu/Lark OpenAPI REST client (tenant token cache, bot info, IM messages/cards/reactions)
 // and BotInfoTracker with exponential backoff + jitter + coalesced lazy refresh.
 import { errText, redactSecrets, unrefTimer } from '../core/utils'
-import type { BotInfoStatus } from '../types'
+import { maskFeishuId, type BotInfoStatus } from '../types'
 import { parseRawMessageItems } from './context'
 import {
   BOT_INFO_TIMEOUT_MS,
@@ -29,6 +29,7 @@ export interface WsEndpointResult {
   config?: { ReconnectCount?: number; ReconnectInterval?: number; ReconnectNonce?: number; PingInterval?: number }
 }
 export interface FeishuOpenApiOptions {
+  botId?: string
   appId: string; appSecret: string; domain: string; fetchImpl?: typeof fetch; log?: (msg: string) => void
 }
 
@@ -52,13 +53,19 @@ export class FeishuOpenApiClient {
   private readonly domain: string
   private readonly fetchImpl: typeof fetch
   protected readonly log: (msg: string) => void
+  private readonly warnSenderLookup: (openId: string, reason: string) => void
   private tokenCache: { token: string; expiresAt: number } | null = null
   private tokenInFlight: Promise<string> | null = null
 
   constructor(opts: FeishuOpenApiOptions) {
     this.appId = opts.appId; this.appSecret = opts.appSecret
     this.domain = opts.domain.replace(/\/+$/, '')
-    this.fetchImpl = opts.fetchImpl ?? fetch; this.log = opts.log ?? (() => undefined)
+    this.fetchImpl = opts.fetchImpl ?? fetch
+    const log = opts.log ?? (() => undefined)
+    this.log = msg => log(`[${opts.appId}] ${msg}`)
+    this.warnSenderLookup = (openId, reason) => {
+      log(`[warn] sender lookup botId=${opts.botId ?? 'unknown'} open_id=${maskFeishuId(openId)} ${reason}`)
+    }
   }
 
   async fetchWsEndpoint(): Promise<WsEndpointResult> {
@@ -128,7 +135,8 @@ export class FeishuOpenApiClient {
         continue
       }
       if (!res.ok || typeof body?.code !== 'number' || body.code !== 0) {
-        const err = new Error(`Feishu API ${method} ${path} failed (HTTP ${res.status}, code=${body?.code}): ${body?.msg ?? 'unknown'}`) as Error & { feishuCode?: number }
+        const err = new Error(`Feishu API ${method} ${path} failed (HTTP ${res.status}, code=${body?.code}): ${body?.msg ?? 'unknown'}`) as Error & { feishuCode?: number; httpStatus: number }
+        err.httpStatus = res.status
         if (definiteResponse) err.feishuCode = body?.code
         throw err
       }
@@ -145,9 +153,22 @@ export class FeishuOpenApiClient {
 
     // Each client belongs to one app. Share in-flight lookups and briefly cache permission failures.
     const path = `/open-apis/contact/v3/users/${encodeURIComponent(openId)}?user_id_type=open_id`
-    const result = this.apiRequest<{ user?: { name?: string } }>('GET', path, undefined, AbortSignal.timeout(800))
-      .then(data => data.user?.name?.trim() || undefined)
-      .catch(() => undefined)
+    const deadline = AbortSignal.timeout(800)
+    const result = this.apiRequest<{ user?: { name?: string } }>('GET', path, undefined, deadline)
+      .then(data => {
+        const name = data.user?.name?.trim()
+        if (!name) this.warnSenderLookup(openId, 'missing_name')
+        return name || undefined
+      })
+      .catch((err: unknown) => {
+        const failure = err as { feishuCode?: number; httpStatus?: number } | null
+        let reason = 'request_failed'
+        if (deadline.aborted) reason = 'timeout'
+        else if (failure?.feishuCode && Number.isInteger(failure.feishuCode)) reason = `code=${failure.feishuCode}`
+        else if (Number.isInteger(failure?.httpStatus)) reason = `http=${failure?.httpStatus}`
+        this.warnSenderLookup(openId, reason)
+        return undefined
+      })
     const entry = { expires: Date.now() + 30_000, result }
     result.then(name => { if (name) entry.expires = Date.now() + 10 * 60_000 })
     this.senderNames.delete(openId)

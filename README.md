@@ -10,7 +10,7 @@
 
 - **原生多机器人管理**：从底层支持并行挂载多个飞书/Lark 机器人，每个机器人独立维护 App 凭证（加密存放在 `secrets:own`）、WebSocket 长连接、Owner 认主状态、白名单群聊、群回复模式与绑定 Orca Bot。
 - **零第三方运行时依赖**：内置 `pbbp2` Protobuf 编解码、心跳保活与指数退避重连 WebSocket 客户端，以及标准 OpenAPI REST 客户端；仅使用标准 Web API 与 Node 内置模块，兼容 Orca 免构建直跑与 Bun 工具链。
-- **官方一键创建应用**：内置 OAuth 2.0 Device Grant 流程（`preset: false`，申请 6 项 IM 权限与 `im.message.receive_v1` 事件），自动识别 Feishu / Lark 区域并预绑定创建者身份。
+- **官方一键创建应用**：内置 OAuth 2.0 Device Grant 流程（`preset: false`，申请 6 项 IM 权限、2 项通讯录权限与 `im.message.receive_v1` 事件），自动识别 Feishu / Lark 区域并预绑定创建者身份。
 - **Owner 认主与安全隔离**：
   - 支持 6 位 `/pair` 配对码（10 分钟有效、5 次错误自动作废）、一键创建预绑定首条私聊核对、以及同租户跨机器人 `union_id` 复用自动认主。
   - 引用消息与递归合并转发展开（深度 / 条数 / 字数上限 + 环检测 + 发送者匿名化 + `<<<REFERENCE_CONTEXT ... REFERENCE_CONTEXT>>>` 不可信隔离 + 8s 超时降级）。
@@ -188,7 +188,9 @@ orca automations create \
 
 认主后打开目标机器人 → 编辑 → 高级选项。选择群内引用回复，填写白名单群 Chat ID，再将「白名单群触发权限」从「仅 Owner」改为「Owner 和指定成员」或「群内全员」。指定成员时填写该飞书应用下的 `ou_` 开头的 open_id，逗号或换行分隔，保存后在白名单群内 @ 机器人。私聊、免 @、本地命令和群接力仅限 Owner。切换到 `owner-dm` 后会忽略其他成员的 @，切回群内回复后恢复原策略。
 
-姓名通过飞书通讯录用户接口查询，受应用的通讯录权限和可见范围限制。已有 Automation 请同步更新上方 `--on` 和 `--prompt`，让下游按 `sender_role` 区分 Owner 和群成员。
+一键创建会申请两项应用身份通讯录权限。已有应用请在飞书开放平台开通 `contact:contact.base:readonly`（查询通讯录）和 `contact:user.base:readonly`（读取姓名），确保通讯录权限范围覆盖目标成员，发布版本并完成授权。新消息会查询姓名，历史记录保留原显示名。
+
+已有 Automation 请同步更新上方 `--on` 和 `--prompt`，让下游按 `sender_role` 区分 Owner 和群成员。
 
 ---
 

@@ -3,12 +3,11 @@
 import { errText, unrefTimer } from '../core/utils'
 import type { BotConnectionSnapshot } from '../types'
 import { describeMessageContent } from './context'
-import { BotInfoTracker, FeishuOpenApiClient, type BotInfoTrackerOptions } from './openapi'
+import { BotInfoTracker, FeishuOpenApiClient, type BotInfoTrackerOptions, type FeishuOpenApiOptions } from './openapi'
 import { FRAME_METHOD_CONTROL, FRAME_METHOD_DATA, FrameFragmentAssembler, getFrameHeader, marshalPbbp2Frame, unmarshalPbbp2Frame } from './pbbp2'
 import type { FeishuBotInfo, FeishuClient, FeishuIncomingMessage, FeishuMessageHandler, FeishuStatusHandler } from './types'
 
-export interface FeishuWsClientOptions {
-  appId: string; appSecret: string; domain: string; log?: (msg: string) => void; fetchImpl?: typeof fetch
+export interface FeishuWsClientOptions extends FeishuOpenApiOptions {
   minBackoffMs?: number; maxBackoffMs?: number; jitterMaxMs?: number; random?: () => number
   botInfoTrackerOptions?: Partial<Pick<BotInfoTrackerOptions, 'initialDelayMs' | 'maxDelayMs' | 'jitterRatio' | 'errorThreshold' | 'lazyThrottleMs' | 'now' | 'random'>>
 }
@@ -66,8 +65,7 @@ export class FeishuWsClient extends FeishuOpenApiClient implements FeishuClient 
   private readonly assembler = new FrameFragmentAssembler()
 
   constructor(o: FeishuWsClientOptions) {
-    const rawLog = o.log ?? (() => undefined)
-    super({ appId: o.appId, appSecret: o.appSecret, domain: o.domain, fetchImpl: o.fetchImpl, log: (m) => rawLog(`[${o.appId}] ${m}`) })
+    super(o)
     this.minBackoffMs = o.minBackoffMs ?? 2_000; this.maxBackoffMs = o.maxBackoffMs ?? 60_000
     this.jitterMaxMs = o.jitterMaxMs ?? 1_000; this.random = o.random ?? Math.random; this.backoffMs = this.minBackoffMs
     this.botInfoTracker = new BotInfoTracker({

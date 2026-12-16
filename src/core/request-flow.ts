@@ -111,7 +111,8 @@ export const summarizeText = (text: string, maxLen: number): string => {
 export const alreadySettledOutcome = (existing: BridgeRequestRecord): CallbackOutcome => ({
   ok: false,
   code: 'already_settled',
-  message: tr('Request {0} is already settled ({1}); use feishu(op="notify", ck, t) for follow-ups.', '请求 {0} 已结束（{1}），后续消息请用 feishu(op="notify", ck, t)。', existing.requestId, existing.outcome ?? existing.status)
+  message: existing.stopped ? tr('Replies stopped. Do not send follow-ups.', '已停止回复，请勿继续发送。')
+    : tr('Request {0} is already settled ({1}); use feishu(op="notify", ck, t) for follow-ups.', '请求 {0} 已结束（{1}），后续消息请用 feishu(op="notify", ck, t)。', existing.requestId, existing.outcome ?? existing.status)
 })
 
 export function ownerDmTargetFor(
@@ -283,7 +284,7 @@ export async function deliverTerminalCard(env: DeliveryEnv, staged: BridgeReques
   }
   const card = buildRecordCard(
     staged, auth.bot,
-    { stage: outcome, progressHistory: staged.progressHistory, inlineKeys: images,
+    { stage: staged.stopped ? 'stopped' : outcome, progressHistory: staged.progressHistory, inlineKeys: images,
       finalAnswer: staged.finalAnswer || (nativeId && !images?.length ? tr('Attachments sent.', '附件已发送。') : undefined), errorMessage: staged.errorMessage },
     effectiveOwnerDm
   )

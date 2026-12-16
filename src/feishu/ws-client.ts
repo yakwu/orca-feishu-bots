@@ -6,7 +6,7 @@ import type { BotConnectionSnapshot } from '../types'
 import { describeMessageContent } from './context'
 import { BotInfoTracker, FeishuOpenApiClient, type BotInfoTrackerOptions, type FeishuOpenApiOptions } from './openapi'
 import { FRAME_METHOD_CONTROL, FRAME_METHOD_DATA, FrameFragmentAssembler, getFrameHeader, marshalPbbp2Frame, unmarshalPbbp2Frame } from './pbbp2'
-import type { FeishuBotInfo, FeishuClient, FeishuIncomingMessage, FeishuMessageHandler, FeishuStatusHandler } from './types'
+import type { FeishuBotInfo, FeishuClient, FeishuIncomingMessage, FeishuMessageHandler, FeishuStatusHandler, FeishuStopHandler } from './types'
 
 export interface FeishuWsClientOptions extends FeishuOpenApiOptions {
   minBackoffMs?: number; maxBackoffMs?: number; jitterMaxMs?: number; random?: () => number
@@ -14,8 +14,11 @@ export interface FeishuWsClientOptions extends FeishuOpenApiOptions {
 }
 
 interface FeishuEventEnvelope {
-  header?: { event_id?: string; event_type?: string; create_time?: string }
+  header?: { app_id?: string; event_id?: string; event_type?: string; create_time?: string }
   event?: {
+    operator?: { open_id?: string }
+    context?: { open_message_id?: string }
+    action?: { value?: { action?: string; requestId?: string } }
     sender?: { sender_id?: { open_id?: string; union_id?: string }; sender_type?: string }
     message?: {
       message_id?: string; root_id?: string; parent_id?: string; thread_id?: string; create_time?: string
@@ -27,11 +30,19 @@ interface FeishuEventEnvelope {
 
 const textEncoder = new TextEncoder(), textDecoder = new TextDecoder()
 
-export function parseFeishuReceiveEvent(rawPayload: Uint8Array | string): FeishuIncomingMessage | null {
+function parseEnvelope(rawPayload: Uint8Array | string): FeishuEventEnvelope | null {
   let envelope: FeishuEventEnvelope
   try { envelope = JSON.parse(typeof rawPayload === 'string' ? rawPayload : textDecoder.decode(rawPayload)) as FeishuEventEnvelope }
   catch { return null }
-  if (envelope.header?.event_type !== 'im.message.receive_v1') return null
+  return envelope
+}
+
+export function parseFeishuReceiveEvent(rawPayload: Uint8Array | string): FeishuIncomingMessage | null {
+  return receiveMessage(parseEnvelope(rawPayload))
+}
+
+function receiveMessage(envelope: FeishuEventEnvelope | null): FeishuIncomingMessage | null {
+  if (envelope?.header?.event_type !== 'im.message.receive_v1') return null
   const msg = envelope.event?.message, sender = envelope.event?.sender
   if (!msg?.message_id || !msg.chat_id) return null
   const rawContent = msg.content ?? '', messageType = msg.message_type ?? 'text'
@@ -55,6 +66,7 @@ export class FeishuWsClient extends FeishuOpenApiClient implements FeishuClient 
   private readonly jitterMaxMs: number
   private readonly random: () => number
   private status: BotConnectionSnapshot = { state: 'offline', since: Date.now(), botInfoStatus: 'idle', botInfoRetryCount: 0 }
+  private onStop?: FeishuStopHandler
   private onMessage?: FeishuMessageHandler
   private onStatus?: FeishuStatusHandler
   private running = false
@@ -92,7 +104,8 @@ export class FeishuWsClient extends FeishuOpenApiClient implements FeishuClient 
     this.onStatus?.(this.getStatus())
   }
 
-  async start(onMessage: FeishuMessageHandler, onStatus?: FeishuStatusHandler): Promise<void> {
+  async start(onMessage: FeishuMessageHandler, onStatus?: FeishuStatusHandler, onStop?: FeishuStopHandler): Promise<void> {
+    this.onStop = onStop
     this.onMessage = onMessage; this.onStatus = onStatus
     if (this.running) return
     this.running = true; this.backoffMs = this.minBackoffMs
@@ -200,9 +213,26 @@ export class FeishuWsClient extends FeishuOpenApiClient implements FeishuClient 
       }))
     }
 
+    const envelope = parseEnvelope(payload)
+    if (envelope?.header?.event_type === 'card.action.trigger') {
+      // 先确认回调，存储和卡片更新可能超过飞书的三秒时限。
+      sendAck(200)
+      const appId = envelope.header.app_id
+      const event = envelope.event
+      const messageId = event?.context?.open_message_id
+      const operatorOpenId = event?.operator?.open_id
+      const value = event?.action?.value
+      if (value?.action === 'stop' && typeof value.requestId === 'string' && value.requestId &&
+          typeof appId === 'string' && appId && typeof messageId === 'string' && messageId &&
+          typeof operatorOpenId === 'string' && operatorOpenId) {
+        await this.onStop?.({ appId, messageId, operatorOpenId, requestId: value.requestId })
+          .catch(err => this.log('stop callback failed: ' + errText(err)))
+      }
+      return
+    }
     let accepted: void | { completion?: Promise<unknown> } = undefined
     if (frameType === 'event' && this.onMessage) {
-      const parsed = parseFeishuReceiveEvent(payload)
+      const parsed = receiveMessage(envelope)
       if (parsed) {
         try { accepted = await this.onMessage(parsed) }
         catch (err) { this.log(`message not accepted, requesting redelivery: ${errText(err)}`); sendAck(500); return }

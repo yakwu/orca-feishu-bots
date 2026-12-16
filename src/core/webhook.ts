@@ -40,7 +40,7 @@ export function buildCacheFriendlyPayload(payload: BotDispatchPayload): BotDispa
     text: payload.text
   }
 }
-export interface BotDispatchOptions { webhookUrl?: string }
+export interface BotDispatchOptions { webhookUrl?: string; shouldStop?: () => boolean }
 export interface BotDispatchResult { accepted: boolean; statusCode?: number; attempts?: number; error?: string }
 export interface BotDispatcher { dispatch(payload: BotDispatchPayload, options?: BotDispatchOptions): Promise<BotDispatchResult> }
 
@@ -133,6 +133,7 @@ export class OrcaWebhookDispatcher implements BotDispatcher {
     for (let i = 0; i < total; i++) {
       const attempt = i + 1, delayMs = this.retryDelaysMs[i] ?? 0
       if (i > 0 && delayMs > 0) await this.sleepImpl(delayMs)
+      if (options?.shouldStop?.()) return { accepted: false, attempts: i }
       const controller = new AbortController()
       const timer = unrefTimer(setTimeout(() => controller.abort(), this.timeoutMs))
       try {

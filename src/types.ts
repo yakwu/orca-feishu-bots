@@ -28,6 +28,7 @@ export const HARD_MAX_GROUP_RELAY_ROUNDS = 5
 export interface GlobalSettings {
   language?: Language
   callbackPort: number
+  maxConcurrentPerBot?: number
   requestTimeoutSec: number
   autoConnect: boolean
   enableUsageAttribution: boolean
@@ -38,6 +39,7 @@ export interface GlobalSettings {
 export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
   language: 'en',
   callbackPort: 0,
+  maxConcurrentPerBot: 3,
   requestTimeoutSec: 600,
   autoConnect: true,
   enableUsageAttribution: true,
@@ -354,6 +356,8 @@ export interface BridgeRequestRecord {
   targetBot: string
   status: RequestStatus
   outcome?: RequestOutcome
+  stopped?: boolean
+  queued?: { prompt: string; messageType: string; threadOrRootId: string; fast?: boolean }
   progressMessageId?: string
   replyMessageId?: string
   reactionId?: string

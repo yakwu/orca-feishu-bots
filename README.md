@@ -39,6 +39,10 @@ Open **Feishu Bots** in the Orca sidebar. Choose **Quick setup**, name the bot, 
 
 For an existing app, choose **Manual setup** and enter the App ID, App Secret, region and target Orca Bot. Enable the bot and subscribe to `im.message.receive_v1` over a persistent connection in the developer console. Publish the app and authorize it in your tenant.
 
+For existing apps, go to **Events & Callbacks → Callback Configuration** and subscribe to `card.action.trigger` over a persistent connection. The sender or Owner can select **Stop** to cancel a queued request or stop further replies. Work already sent to Orca may continue.
+
+Requests in each conversation run in order. Each target Bot handles up to three conversations at once by default (`maxConcurrentPerBot`). Use `--runs-in new` for parallel execution in Orca. A shared Chat queues its turns.
+
 ### 2. Register the callback tool
 
 Open the bot’s **Setup guide and technical details** and copy the command for your bot. Replace `MyBot` in the examples below. Orca keeps the bridge at a stable path across plugin updates.

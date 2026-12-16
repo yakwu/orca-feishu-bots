@@ -194,6 +194,16 @@ describe('FeishuWsClient long connection, ACK & reconnect', () => {
           logIdNew: ''
         })
         setTimeout(() => socket.write(encodeWsBinary(dataFrame)), 20)
+        const stop = marshalPbbp2Frame({
+          ...unmarshalPbbp2Frame(dataFrame)!, seqId: 2n,
+          headers: [{ key: 'type', value: 'card' }],
+          payload: new TextEncoder().encode(JSON.stringify({
+            header: { event_type: 'card.action.trigger', app_id: 'cli_ws' },
+            event: { operator: { open_id: 'ou_1' }, context: { open_message_id: 'om_card' },
+              action: { value: { action: 'stop', requestId: 'req_test' } } }
+          }))
+        })
+        setTimeout(() => socket.write(encodeWsBinary(stop)), 100)
       }
     })
 
@@ -228,15 +238,20 @@ describe('FeishuWsClient long connection, ACK & reconnect', () => {
     })
 
     try {
+      const actions: unknown[] = []
       await client.start(async (msg) => {
         received.push(msg)
+      }, undefined, async action => {
+        actions.push(action)
+        await new Promise<void>(() => {})
       })
-      for (let i = 0; i < 40 && (received.length === 0 || receivedAcks.length === 0); i++) {
+      for (let i = 0; i < 40 && (received.length === 0 || receivedAcks.length < 2); i++) {
         await new Promise((r) => setTimeout(r, 25))
       }
       assert.equal(received.length, 1)
       assert.equal(received[0].text, 'hello ws')
-      assert.equal(receivedAcks[0], 200)
+      assert.deepEqual(receivedAcks, [200, 200])
+      assert.deepEqual(actions, [{ appId: 'cli_ws', messageId: 'om_card', operatorOpenId: 'ou_1', requestId: 'req_test' }])
       assert.equal(client.getStatus().botOpenId, 'ou_bot_1')
 
       // Drop first socket and verify automatic reconnect.
@@ -447,6 +462,7 @@ describe('FeishuWsClient long connection, ACK & reconnect', () => {
 describe('AppRegistrationClient one-click OAuth 2.0 Device Grant', () => {
   test('encodes IM and contact tenant scopes, switches to Lark domain, and redacts secrets', async () => {
     const addons = buildMinimalAddons()
+    assert.deepEqual(addons.callbacks?.items, ['card.action.trigger'])
     assert.equal(addons.preset, false)
     assert.equal(addons.scopes?.tenant.length, 8)
     assert.deepEqual(addons.scopes?.user, [])
@@ -564,14 +580,18 @@ describe('cards, message parsing, and context isolation', () => {
   })
 
   test('卡片默认折叠排查信息，正文和状态标题保持可见', () => {
-    function checkDetails(card: Record<string, unknown>, expected: string[]) {
+    function checkDetails(card: Record<string, unknown>, expected: string[], canStop = false) {
       assert.equal(card.schema, '2.0')
       const header = card.header as { title: { content: string }; padding: string }
       assert.ok(header.title.content.startsWith('Coder · '))
       assert.equal(header.padding, '8px 12px 8px 12px')
       const { elements } = card.body as { elements: Array<{ tag: string }> }
-      assert.deepEqual(elements.map(el => el.tag), ['markdown', 'collapsible_panel'])
-      const panel = elements[1] as {
+      assert.deepEqual(elements.map(el => el.tag), canStop ? ['markdown', 'button', 'collapsible_panel'] : ['markdown', 'collapsible_panel'])
+      if (canStop) assert.deepEqual(elements[1], {
+        tag: 'button', text: { tag: 'plain_text', content: '停止' },
+        behaviors: [{ type: 'callback', value: { action: 'stop', requestId: 'req_123' } }]
+      })
+      const panel = elements.at(-1) as {
         tag: string
         expanded: boolean
         header: { title: { content: string } }
@@ -586,10 +606,10 @@ describe('cards, message parsing, and context isolation', () => {
     }
 
     const botName = 'Coder'
-    const stages = [['received', 'QUEUED'], ['processing', 'WORKING'], ['completed', 'DONE'], ['failed', 'FAILED'], ['timeout', 'TIMEOUT']] as const
+    const stages = [['received', 'QUEUED'], ['processing', 'WORKING'], ['completed', 'DONE'], ['failed', 'FAILED'], ['timeout', 'TIMEOUT'], ['stopped', 'STOPPED']] as const
     for (const [stage, status] of stages) {
       const card = buildStageCard({ stage, botName, requestId: 'req_123', promptPreview: '任务', finalAnswer: '完成' })
-      checkDetails(card, ['请求：`req_123`', '状态：' + status])
+      checkDetails(card, ['请求：`req_123`', '状态：' + status], stage === 'received' || stage === 'processing')
     }
     checkDetails(buildNotifyCard({ botName, notifyId: 'ntf_123', text: '通知' }), ['通知：`ntf_123`', '状态：NOTIFY'])
     checkDetails(buildLocalCommandCard({ botName, title: '帮助', markdown: '命令' }), ['本地命令', '0 Token'])

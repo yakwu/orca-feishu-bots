@@ -117,7 +117,7 @@ function fitCard(text: string, render: (body: string) => Record<string, unknown>
   return render('')
 }
 
-export type CardStage = 'received' | 'processing' | 'completed' | 'failed' | 'timeout'
+export type CardStage = 'stopped' | 'received' | 'processing' | 'completed' | 'failed' | 'timeout'
 
 export interface BuildStageCardParams {
   stage: CardStage
@@ -139,6 +139,7 @@ export function buildChatAppLink(domain: string, chatId: string): string {
 }
 
 const STAGE_META: Record<CardStage, { title: string; template: string; badge: string }> = {
+  stopped: { get title() { return tr('Stopped', '已停止') }, template: 'grey', badge: 'STOPPED' },
   received: { get title() { return tr('Request received', '已收到请求') }, template: 'wathet', badge: 'QUEUED' },
   processing: { get title() { return tr('In progress', '正在处理中') }, template: 'blue', badge: 'WORKING' },
   completed: { get title() { return tr('Completed', '处理完成') }, template: 'green', badge: 'DONE' },
@@ -228,7 +229,9 @@ export function buildStageCard(input: BuildStageCardParams): Record<string, unkn
   let mainText: string
 
   if (params.stage === 'received') {
-    mainText = tr('**{0}** received your request. Dispatching…\n> {1}', '**{0}** 已接收请求，正在派发处理…\n> {1}', params.botName, trimTrunc(params.promptPreview, CARD_TEXT_LIMITS.prompt))
+    mainText = '> ' + trimTrunc(params.promptPreview, CARD_TEXT_LIMITS.prompt)
+  } else if (params.stage === 'stopped') {
+    mainText = tr('Replies stopped. Work already sent to Orca may continue.', '已停止回复。已派发的 Orca 任务可能仍在运行。')
   } else if (params.stage === 'processing') {
     const recentSteps = (params.progressHistory ?? []).slice(-CARD_TEXT_LIMITS.progressEntries)
     const lines =
@@ -260,6 +263,12 @@ export function buildStageCard(input: BuildStageCardParams): Record<string, unkn
       })
     }
     if (content) elements.push({ tag: 'markdown', content })
+    if (params.stage === 'received' || params.stage === 'processing') {
+      elements.push({
+        tag: 'button', text: { tag: 'plain_text', content: tr('Stop', '停止') },
+        behaviors: [{ type: 'callback', value: { action: 'stop', requestId: params.requestId } }]
+      })
+    }
     elements.push(...imageElements(params.inlineKeys))
     if (params.source) {
       elements.push(...sourceElements(params.source))

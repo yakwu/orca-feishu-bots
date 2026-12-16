@@ -49,6 +49,7 @@ export function parseGlobalSettings(raw: Record<string, unknown>): GlobalSetting
   return {
     language: resolveLanguage(raw.language),
     callbackPort: clamp(raw.callbackPort, 0, 65535, DEFAULT_GLOBAL_SETTINGS.callbackPort),
+    maxConcurrentPerBot: clamp(raw.maxConcurrentPerBot, 1, 16, 3, true),
     requestTimeoutSec: clamp(raw.requestTimeoutSec, 5, 3600, DEFAULT_GLOBAL_SETTINGS.requestTimeoutSec, true),
     autoConnect: typeof raw.autoConnect === 'boolean' ? raw.autoConnect : DEFAULT_GLOBAL_SETTINGS.autoConnect,
     enableUsageAttribution:
@@ -338,10 +339,12 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       const next = parseGlobalSettings((await orca.settings.get()) as Record<string, unknown>)
       const languageChanged = next.language !== settings.language
       const portChanged = next.callbackPort !== settings.callbackPort
+      const limitChanged = next.maxConcurrentPerBot !== settings.maxConcurrentPerBot
       const usageChanged = next.enableUsageAttribution !== settings.enableUsageAttribution
       settings = next
       setLanguage(next.language)
       if (portChanged) await startCallbackServer(settings.callbackPort).catch((err) => log(`callback server restart failed: ${errText(err)}`))
+      if (limitChanged) manager.resumeQueue()
       if (usageChanged) manager.syncUsageAttributionSetting()
       manager.emitSnapshot({ immediate: languageChanged })
     })

@@ -410,8 +410,14 @@ export class BotManager {
           this.emitSnapshot()
           if (status.state === 'connected' && !wasConnected) {
             wasConnected = true
+            this.engine.resumeQueue()
             void this.engine.flushPendingDeliveries(bot.id).catch((err) => this.log(`flushPendingDeliveries(${bot.id}) error: ${errText(err)}`))
           } else if (status.state !== 'connected') wasConnected = false
+        },
+        async action => {
+          if (this.runtimes.get(bot.id)?.client === client && action.appId === bot.appId) {
+            await this.engine.handleStop(bot.id, action)
+          }
         }
       )
     } catch (err) { await cleanup(); throw err }
@@ -568,6 +574,7 @@ export class BotManager {
   handleBotFail = (i: { requestId: string; error: string }) => this.engine.handleBotFail(i)
   handleBotNotify = (i: Parameters<RequestEngine['handleBotNotify']>[0]) => this.engine.handleBotNotify(i)
   handleBotContext = (i: { requestId: string }) => this.engine.handleBotContext(i)
+  resumeQueue = () => this.engine.resumeQueue()
   sweepTimeouts = (nowOverride?: number) => this.engine.sweepTimeouts(nowOverride)
   flushPendingDeliveries = (targetBotId?: string) => this.engine.flushPendingDeliveries(targetBotId)
 

@@ -22,7 +22,8 @@ export interface RegistrationAddons {
 }
 export const buildMinimalAddons = (): RegistrationAddons => ({
   preset: false, scopes: { tenant: [...MINIMAL_TENANT_SCOPES], user: [] },
-  events: { items: { tenant: [...REQUIRED_TENANT_EVENTS], user: [] } }
+  events: { items: { tenant: [...REQUIRED_TENANT_EVENTS], user: [] } },
+  callbacks: { items: ['card.action.trigger'] }
 })
 export const encodeAddons = (addons: RegistrationAddons): string =>
   Buffer.from(gzipSync(JSON.stringify(addons))).toString('base64url').replace(/=+$/, '')

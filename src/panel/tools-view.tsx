@@ -1,5 +1,5 @@
 // Transient `⚙` Data & Connection Tools subpage: connection service, history compact/prune/clear, backup/import.
-import { tr } from '../i18n'
+import { resolveLanguage, tr } from '../i18n'
 import { Button, Callout, Card, Heading, KeyValue, read, Row, Select, set, Stack, Switch, Text, type KeyValueItem } from 'orca'
 import { isGroupRelayEnabled, resolveGroupRelayMaxRounds } from '../core/group-relay'
 import type { BridgeSnapshot } from '../types'
@@ -14,6 +14,7 @@ import {
   runCompactHistory,
   runPruneHistory,
   setGroupRelaySettings,
+  setPanelLanguage,
   setUsageAttributionEnabled,
   storageStatsAtom,
   type ConfirmHistoryAction
@@ -118,6 +119,14 @@ export function ToolsView(props: { snapshot: BridgeSnapshot }) {
         <Heading level={3}>{tr('Data and connections', '数据与连接工具')}</Heading>
         <Text size="xs" muted> </Text>
       </Row>
+
+      <Select
+        label={tr('Language', '语言')}
+        value={resolveLanguage(snapshot.settings.language)}
+        options={[{ value: 'en', label: 'English' }, { value: 'zh-CN', label: '简体中文' }]}
+        disabled={busy}
+        onChange={(value) => void setPanelLanguage(value)}
+      />
 
       <Card title={tr('Connections and services', '连接与服务')}>
         <Stack gap="sm">

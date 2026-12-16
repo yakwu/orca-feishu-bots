@@ -1,5 +1,5 @@
 // Panel state atoms, iOS Push/Pop navigation stack, unified draft sync, and Worker RPC actions. Zero Node built-ins.
-import { resolveLanguage, setLanguage, tr } from '../i18n'
+import { isLanguage, resolveLanguage, setLanguage, tr } from '../i18n'
 import { atom, files, plugin, read, set, shell, update, type PanelContext } from 'orca'
 import { lookupKnownWebhookBot } from '../core/routes'
 import { parseAllowedChatIds, validMemberIds } from '../core/allowlist'
@@ -717,6 +717,11 @@ export async function refreshUsageAttribution(): Promise<void> {
   } finally {
     set(usageRefreshingAtom, false)
   }
+}
+
+export function setPanelLanguage(language: string) {
+  if (!isLanguage(language) || language === panelLanguage()) return
+  return snapRpc(() => plugin.request('settings.setLanguage', { language }))
 }
 
 export const setUsageAttributionEnabled = (enabled: boolean) =>

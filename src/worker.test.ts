@@ -831,6 +831,19 @@ describe('worker activation, RPCs, commands, and registration', () => {
     assert.equal(await worker.command('feishu-bots.generate-pairing-code'), '尚未配置飞书机器人。')
     const failed = await worker.request('registration.start', { name: 'Example', targetBot: 'Example' })
     assert.deepEqual(failed, { state: 'failed', errorCode: 'invalid_response' })
+    for (const input of [null, {}, { language: 'zh' }, { language: 1 }]) {
+      await assert.rejects(worker.request('settings.setLanguage', input as never), /不支持该语言/)
+    }
+    assert.equal(host.data().settings.language, 'zh-CN')
+    const updated = await worker.request('settings.setLanguage', { language: 'en' })
+    assert.equal(updated.settings.language, 'en')
+    assert.equal(host.data().settings.language, 'en')
+    const post = worker.posts.at(-1)
+    assert.equal(post?.event, 'bridge.snapshot')
+    assert.equal((post?.payload as BridgeSnapshot).settings.language, 'en')
+    assert.equal((host.callsOf('statusBar.update').at(-1) as { text: string }).text, 'Feishu: No Bots')
+    await changeLanguage('zh-CN')
+    assert.equal((await worker.request('bridge.getSnapshot')).settings.language, 'zh-CN')
     for (const [language, text, tooltip] of [
       ['en', 'Feishu: No Bots', '0/0 Feishu bots online (click to reconnect)'],
       ['zh-CN', '飞书：暂无机器人', '0/0 个飞书机器人在线（点击重连）']

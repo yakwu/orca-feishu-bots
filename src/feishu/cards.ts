@@ -149,6 +149,24 @@ function trimTrunc(text: string, maxRunes: number): string {
   return truncateRunes(text.trim(), maxRunes)
 }
 
+function cardHeader(template: string, title: string) {
+  return { template, title: { tag: 'plain_text', content: title }, padding: '8px 12px 8px 12px' }
+}
+
+function detailsPanel(content: string) {
+  return {
+    tag: 'collapsible_panel',
+    expanded: false,
+    padding: '0px',
+    header: {
+      title: { tag: 'plain_text', content: '详情' },
+      icon: { tag: 'standard_icon', token: 'down-small-ccm_outlined', size: '14px 14px' },
+      padding: '0px'
+    },
+    elements: [{ tag: 'markdown', content }]
+  }
+}
+
 function sourceElements(source: { chatId: string; domain: string }): Record<string, unknown>[] {
   return [
     {
@@ -186,12 +204,11 @@ export function buildLocalCommandCard(params: {
   return fitCard(trimTrunc(params.markdown, CARD_TEXT_LIMITS.answer), (content) => {
     const elements: Record<string, unknown>[] = [{ tag: 'markdown', content }]
     if (source) elements.push(...sourceElements(source))
-    elements.push({ tag: 'hr' })
-    elements.push({ tag: 'markdown', content: `<font color="grey">Bot: ${botName} · Local Command · 0 Token</font>` })
+    elements.push(detailsPanel(`Bot：${botName} · Local Command · 0 Token`))
     return {
       schema: '2.0',
       config: { wide_screen_mode: true, update_multi: true },
-      header: { template: 'turquoise', title: { tag: 'plain_text', content: `${botName} · ${title}` } },
+      header: cardHeader('turquoise', `${botName} · ${title}`),
       body: { elements }
     }
   })
@@ -246,18 +263,11 @@ export function buildStageCard(input: BuildStageCardParams): Record<string, unkn
     if (params.source) {
       elements.push(...sourceElements(params.source))
     }
-    elements.push({ tag: 'hr' })
-    elements.push({
-      tag: 'markdown',
-      content: `<font color="grey">Bot: ${params.botName} · Request: \`${params.requestId}\` · Status: ${meta.badge}</font>`
-    })
+    elements.push(detailsPanel(`Bot：${params.botName}\nRequest：\`${params.requestId}\`\nStatus：${meta.badge}`))
     return {
       schema: '2.0',
       config: { wide_screen_mode: true, update_multi: true },
-      header: {
-        template: meta.template,
-        title: { tag: 'plain_text', content: `${params.botName} · ${meta.title}` }
-      },
+      header: cardHeader(meta.template, `${params.botName} · ${meta.title}`),
       body: { elements }
     }
   })
@@ -286,18 +296,11 @@ export function buildNotifyCard(params: {
     if (source) {
       elements.push(...sourceElements(source))
     }
-    elements.push({ tag: 'hr' })
-    elements.push({
-      tag: 'markdown',
-      content: `<font color="grey">Bot: ${botName} · Notify: \`${notifyId}\` · Status: NOTIFY</font>`
-    })
+    elements.push(detailsPanel(`Bot：${botName}\nNotify：\`${notifyId}\`\nStatus：NOTIFY`))
     return {
       schema: '2.0',
       config: { wide_screen_mode: true, update_multi: true },
-      header: {
-        template: 'indigo',
-        title: { tag: 'plain_text', content: `${botName} · 消息推送` }
-      },
+      header: cardHeader('indigo', `${botName} · 消息推送`),
       body: { elements }
     }
   })

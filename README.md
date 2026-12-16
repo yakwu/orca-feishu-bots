@@ -70,7 +70,7 @@ For Quick setup, send a direct message from the account that created the app. Fo
 
 ## Group access and routing
 
-In **Edit → Advanced**, enter allowed group chat IDs. With **Reply in group**, the bot replies to the original message, stays in an existing thread and uses `OnIt` and `DONE` reactions. **DM the owner** sends progress and results privately with a link back to the group. It ignores member mentions until you switch back.
+In **Edit → Advanced**, enter allowed group chat IDs. By default, **Reply in group** quotes the message and stays in existing threads. Choose **Reply in thread** to keep progress and results under the original mention. Mention the bot again in that thread to continue the conversation. Both modes use `OnIt` and `DONE` reactions. **DM the owner** sends progress and results privately with a link back to the group. It ignores member mentions until you switch back.
 
 - **Owner only** is the default. To let others mention the bot, choose selected members or everyone in the group. Enter app-specific `ou_` IDs separated by commas or new lines. DMs, commands, mention-free routing and relay are owner-only.
 - For display names, grant `contact:contact.base:readonly` and `contact:user.base:readonly` to the app, include the relevant users in its directory scope, publish and authorize. New requests use names, owner aliases or masked IDs. Full member IDs are used in configuration and backups.

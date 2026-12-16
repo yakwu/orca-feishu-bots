@@ -7,7 +7,9 @@ export const FEISHU_OPEN_DOMAIN = 'https://open.feishu.cn'
 export const LARK_OPEN_DOMAIN = 'https://open.larksuite.com'
 
 export type FeishuChatType = 'p2p' | 'group'
-export type GroupReplyMode = 'in-place' | 'owner-dm'
+export type GroupReplyMode = 'in-place' | 'thread' | 'owner-dm'
+export const isGroupReplyMode = (mode: unknown): mode is GroupReplyMode =>
+  mode === 'in-place' || mode === 'thread' || mode === 'owner-dm'
 export type GroupTriggerPolicy = 'owner-only' | 'allowed-members' | 'all-members'
 export type SenderRole = 'owner' | 'member'
 export const senderRoleLabel = (role?: SenderRole): string => role === 'member' ? tr('Group member', '群成员') : 'Owner'
@@ -322,6 +324,7 @@ export interface ConversationBinding {
   chatId: string
   chatType: FeishuChatType
   threadOrRootId: string
+  threadId?: string
   targetBot: string
   lastRequestId: string
   lastMessageId: string
@@ -354,6 +357,7 @@ export interface BridgeRequestRecord {
   progressMessageId?: string
   replyMessageId?: string
   reactionId?: string
+  replyInThreadPreferred?: boolean
   repliedInThread?: boolean
   ownerDm?: { chatId?: string; openId: string }
   progressHistory: ProgressEntry[]

@@ -9,6 +9,7 @@ import type { AddBotRouteInput, CreateBotInput, RemoveBotRouteInput, UpdateBotIn
 import {
   DEFAULT_SESSION_MODE,
   FEISHU_OPEN_DOMAIN,
+  isGroupReplyMode,
   secretKeyForBot,
   type BotConnectionSnapshot,
   type BotCoreFields,
@@ -257,7 +258,7 @@ export class BotManager {
       groupTriggerPolicy: input.groupTriggerPolicy ?? 'owner-only',
       allowedMemberOpenIds: normalizeMemberIds(input.allowedMemberOpenIds),
       allowGroupPrefixWithoutMention: Boolean(input.allowGroupPrefixWithoutMention),
-      groupReplyMode: input.groupReplyMode === 'owner-dm' ? 'owner-dm' : 'in-place',
+      groupReplyMode: isGroupReplyMode(input.groupReplyMode) ? input.groupReplyMode : 'in-place',
       sessionMode: input.sessionMode === 'new' ? 'new' : DEFAULT_SESSION_MODE,
       autoConnect: input.autoConnect !== false
     }, this.now())
@@ -313,7 +314,7 @@ export class BotManager {
         groupTriggerPolicy: input.groupTriggerPolicy ?? existing.groupTriggerPolicy ?? 'owner-only',
         allowedMemberOpenIds: normalizeMemberIds(input.allowedMemberOpenIds ?? existing.allowedMemberOpenIds),
         allowGroupPrefixWithoutMention: input.allowGroupPrefixWithoutMention ?? existing.allowGroupPrefixWithoutMention,
-        groupReplyMode: input.groupReplyMode === 'owner-dm' || input.groupReplyMode === 'in-place' ? input.groupReplyMode : existing.groupReplyMode,
+        groupReplyMode: isGroupReplyMode(input.groupReplyMode) ? input.groupReplyMode : existing.groupReplyMode,
         sessionMode: nextSessionMode,
         autoConnect: input.autoConnect ?? existing.autoConnect
       }, this.now(), existing)

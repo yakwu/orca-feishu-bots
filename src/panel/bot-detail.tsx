@@ -59,6 +59,7 @@ import {
 
 const GROUP_REPLY_OPTIONS = [
   { value: 'in-place', get label() { return tr('Reply in group (default)', '群内直接引用回复（默认）') } },
+  { value: 'thread', get label() { return tr('Reply in thread', '以话题回复') } },
   { value: 'owner-dm', get label() { return tr('DM the owner (private)', 'Owner 私聊回复（群内不留痕）') } }
 ] as const
 
@@ -235,7 +236,10 @@ export function BotDetail(props: {
         : tr('Unpaired', '未认主')
 
   const members = bot.groupTriggerPolicy === 'all-members' ? tr('Everyone', '全员') : bot.groupTriggerPolicy === 'allowed-members' ? tr('Selected members and owner', '指定成员及 Owner') : tr('Owner only', '仅 Owner')
-  const groupPolicySummary = `${bot.groupReplyMode === 'owner-dm' ? tr('Owner DM only', '仅 Owner 私聊') : tr('Group replies · {0}', '群内引用回复 · {0}', members)} · ${
+  const groupReplies = bot.groupReplyMode === 'thread'
+    ? tr('Thread replies · {0}', '以话题回复 · {0}', members)
+    : tr('Group replies · {0}', '群内引用回复 · {0}', members)
+  const groupPolicySummary = `${bot.groupReplyMode === 'owner-dm' ? tr('Owner DM only', '仅 Owner 私聊') : groupReplies} · ${
     bot.allowedChatIds.length > 0 ? tr('Allowed groups: {0}', '{0} 个白名单群', bot.allowedChatIds.length) : tr('No allowed groups', '未设白名单')
   }`
 

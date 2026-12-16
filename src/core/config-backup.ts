@@ -6,6 +6,7 @@ import {
   CONFIG_BACKUP_SCHEMA_VERSION,
   DEFAULT_SESSION_MODE,
   FEISHU_OPEN_DOMAIN,
+  isGroupReplyMode,
   LARK_OPEN_DOMAIN,
   type BotCoreFields,
   type BotProfile,
@@ -13,7 +14,6 @@ import {
   type ConfigBackupDomain,
   type ConfigBackupOwnerV1,
   type ConfigBackupV1,
-  type GroupReplyMode,
   type OwnerPairingState
 } from '../types'
 import { normalizeMemberIds, parseAllowedChatIds } from './allowlist'
@@ -87,7 +87,7 @@ export function buildConfigBackup(
         groupTriggerPolicy: bot.groupTriggerPolicy ?? 'owner-only',
         allowedMemberOpenIds: bot.allowedMemberOpenIds ?? '',
         allowGroupPrefixWithoutMention: Boolean(bot.allowGroupPrefixWithoutMention),
-        groupReplyMode: bot.groupReplyMode === 'owner-dm' ? 'owner-dm' : 'in-place',
+        groupReplyMode: isGroupReplyMode(bot.groupReplyMode) ? bot.groupReplyMode : 'in-place',
         sessionMode: bot.sessionMode === 'new' ? 'new' : DEFAULT_SESSION_MODE,
         autoConnect: bot.autoConnect !== false,
         owner: buildOwnerRecord({
@@ -228,8 +228,8 @@ export function parseAndValidateConfigBackup(rawJson: string): ValidatedConfigBa
     }
     const members = normalizeMemberIds(rawBot.allowedMemberOpenIds)
     const mode = rawBot.groupReplyMode
-    if (mode !== undefined && mode !== 'in-place' && mode !== 'owner-dm') {
-      throw new Error(tr('{0}: groupReplyMode must be in-place or owner-dm', '{0}的 groupReplyMode 仅支持 in-place 或 owner-dm', p))
+    if (mode !== undefined && !isGroupReplyMode(mode)) {
+      throw new Error(tr('{0}: groupReplyMode must be in-place, thread or owner-dm', '{0}的 groupReplyMode 仅支持 in-place、thread 或 owner-dm', p))
     }
     const sessionMode = rawBot.sessionMode
     if (sessionMode !== undefined && sessionMode !== 'chat' && sessionMode !== 'new') {
@@ -245,7 +245,7 @@ export function parseAndValidateConfigBackup(rawJson: string): ValidatedConfigBa
       ...(fastWebhookUrl ? { fastWebhookUrl } : {}),
       botRoutes, allowedChatIds, groupTriggerPolicy, allowedMemberOpenIds: members,
       allowGroupPrefixWithoutMention: optBool(rawBot.allowGroupPrefixWithoutMention, tr('{0}: allowGroupPrefixWithoutMention', '{0}的 allowGroupPrefixWithoutMention', p), false),
-      groupReplyMode: (mode ?? 'in-place') as GroupReplyMode,
+      groupReplyMode: mode ?? 'in-place',
       sessionMode: (sessionMode ?? DEFAULT_SESSION_MODE) as BotSessionMode,
       autoConnect: optBool(rawBot.autoConnect, tr('{0}: autoConnect', '{0}的 autoConnect', p), true),
       owner: validateOwner(rawBot.owner, appId, p)

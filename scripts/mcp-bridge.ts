@@ -38,6 +38,8 @@ async function loadRuntime(force = false): Promise<RuntimeDescriptor> {
 }
 
 async function forwardToWorker(msg: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const args = (msg.params as { arguments?: { attachments?: unknown } } | undefined)?.arguments
+  const timeout = args?.attachments ? 450_000 : REQUEST_TIMEOUT_MS
   for (let attempt = 0; attempt < 2; attempt++) {
     const rt = await loadRuntime(attempt > 0)
     let res: Response
@@ -46,7 +48,7 @@ async function forwardToWorker(msg: Record<string, unknown>): Promise<Record<str
         method: 'POST',
         headers: { Authorization: `Bearer ${rt.token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify(msg),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+        signal: AbortSignal.timeout(timeout)
       })
     } catch (err) {
       cachedRuntime = null

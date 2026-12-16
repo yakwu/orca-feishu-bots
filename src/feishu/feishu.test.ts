@@ -272,6 +272,50 @@ describe('FeishuWsClient long connection, ACK & reconnect', () => {
     tracker.stop()
   })
 
+  test('uploads multipart with refreshed token and sends Feishu-native create and quoted reply payloads', async () => {
+    let tokens = 0
+    const sent: { url: string; body: Record<string, unknown> }[] = []
+    const api = new FeishuOpenApiClient({
+      appId: 'mock', appSecret: 'mock', domain: 'https://feishu.invalid',
+      fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.includes('tenant_access_token')) return Response.json({ code: 0, tenant_access_token: 'token' + ++tokens })
+        assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer token' + tokens)
+        if (init?.body instanceof FormData) {
+          const request = new Request(url, init)
+          assert.match(request.headers.get('content-type')!, /multipart\/form-data; boundary=/)
+          const form = await request.formData()
+          const image = url.endsWith('/im/v1/images')
+          if (!image) assert.ok(url.endsWith('/im/v1/files'))
+          const file = form.get(image ? 'image' : 'file') as File
+          assert.equal(await file.text(), 'bytes')
+          assert.equal(file.name, image ? 'plot.png' : 'report.pdf')
+          assert.equal(form.get(image ? 'image_type' : 'file_type'), image ? 'message' : 'stream')
+          if (tokens === 1) return Response.json({ code: 99991663 })
+          if (!image) assert.equal(form.get('file_name'), 'report.pdf')
+          return Response.json({ code: 0, data: image ? { image_key: 'img_1' } : { file_key: 'file_2' } })
+        }
+        const body = JSON.parse(String(init?.body))
+        sent.push({ url, body })
+        if (body.uuid === 'lost') throw new Error('response lost')
+        return Response.json({ code: 0, data: { message_id: 'om_created' } })
+      }) as typeof fetch
+    })
+    const data = new TextEncoder().encode('bytes')
+    const image = await api.uploadMedia('image', 'plot.png', data)
+    const file = await api.uploadMedia('file', 'report.pdf', data)
+    assert.equal(tokens, 2)
+    const destination = { messageId: 'om_1', replyInThread: true }
+    await api.sendMedia({ destination, uuid: 'a', type: 'image', key: image })
+    await api.sendMedia({ destination: { receiveIdType: 'open_id', receiveId: 'ou_1' }, uuid: 'b', type: 'file', key: file })
+    assert.ok(sent[0].url.endsWith('/messages/om_1/reply'))
+    assert.deepEqual(sent[0].body, { msg_type: 'image', content: '{"image_key":"img_1"}', uuid: 'a', reply_in_thread: true })
+    assert.ok(sent[1].url.endsWith('/messages?receive_id_type=open_id'))
+    assert.deepEqual(sent[1].body, { msg_type: 'file', content: '{"file_key":"file_2"}', uuid: 'b', receive_id: 'ou_1' })
+    await assert.rejects(() => api.sendMedia({ destination, uuid: 'lost', type: 'image', key: image }), /response lost/)
+    assert.equal(sent.length, 3)
+  })
+
   test('FeishuOpenApiClient coalesces concurrent token fetches and retries once on 99991663', async () => {
     let tokenCalls = 0
     let apiCalls = 0
@@ -311,10 +355,11 @@ describe('FeishuWsClient long connection, ACK & reconnect', () => {
 })
 
 describe('AppRegistrationClient one-click OAuth 2.0 Device Grant', () => {
-  test('encodes minimal addons with preset:false and 5 scopes, switches to Lark domain, and redacts secrets', async () => {
+  test('encodes minimal addons with preset:false and 6 scopes, switches to Lark domain, and redacts secrets', async () => {
     const addons = buildMinimalAddons()
     assert.equal(addons.preset, false)
-    assert.equal(addons.scopes?.tenant.length, 5)
+    assert.equal(addons.scopes?.tenant.length, 6)
+    assert.ok(addons.scopes?.tenant.includes('im:resource'))
     assert.deepEqual(addons.scopes?.tenant, [...MINIMAL_TENANT_SCOPES])
     assert.deepEqual(addons.events?.items.tenant, [...REQUIRED_TENANT_EVENTS])
     const decoded = JSON.parse(gunzipSync(Buffer.from(encodeAddons(addons), 'base64url')).toString('utf8')) as {

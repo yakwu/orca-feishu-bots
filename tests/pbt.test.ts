@@ -1763,7 +1763,7 @@ describe('PBT Suite (P1–P11): 15 Historical Bugs + 10 Audit Counterexamples', 
 
   // P12: Phase 3 protocol invariants (compact budgets, lazy context I-6, zero-token command auth, backup roundtrip)
   test('P12: Phase 3 compact budgets, lazy context threshold + I-6 fence safety, and local command auth boundary', () => {
-    assert.ok(JSON.stringify(COMPACT_MCP_TOOLS).length <= 360)
+    assert.ok(JSON.stringify(COMPACT_MCP_TOOLS).length <= 580)
     assert.ok(AUTOMATION_PROMPT.length <= 180)
 
     // 1. Lazy context threshold & I-6 neutralization across arbitrary adversarial strings.

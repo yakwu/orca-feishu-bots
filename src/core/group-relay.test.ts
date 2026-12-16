@@ -559,7 +559,7 @@ describe('Group multi-bot controlled relay (internal handoff)', () => {
     const fx = await createRelayFixture()
     try {
       const reviewerClient = fx.clients.get(fx.reviewer.id)!
-      reviewerClient.replyCardError = new Error('Feishu API 230002: bot is not in chat')
+      reviewerClient.replyCardError = Object.assign(new Error('Feishu API 230002: bot is not in chat'), { feishuCode: 230002 })
       reviewerClient.sendCardError = new Error('Feishu API 230002: bot is not in chat')
 
       const res = await fx.manager.handleIncomingMessage(fx.coder.id, makeGroupMsg({ messageId: 'om_not_in_group' }))
@@ -587,7 +587,7 @@ describe('Group multi-bot controlled relay (internal handoff)', () => {
       const flushed = await fx.manager.flushPendingDeliveries(fx.reviewer.id)
       assert.deepEqual(flushed, [])
 
-      // If replyCard fails transiently but sendCard(chat_id) succeeds, relay falls back cleanly!
+      // If Feishu explicitly rejects replyCard but sendCard(chat_id) succeeds, relay falls back cleanly!
       reviewerClient.sendCardError = undefined
       const res2 = await fx.manager.handleIncomingMessage(fx.coder.id, makeGroupMsg({ messageId: 'om_fallback_send' }))
       const done2 = await fx.manager.handleBotComplete({

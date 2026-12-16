@@ -6,6 +6,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseAttachments, type Attachment, type NotifyInput } from '../core/attachments'
 import { errText, isPlainObject } from '../core/utils'
 
 export interface RelayCallbackResult {
@@ -35,9 +36,9 @@ export interface CallbackOutcome {
 
 export interface CallbackHandlers {
   onProgress(input: { requestId: string; text: string; stage?: string }): Promise<CallbackOutcome>
-  onComplete(input: { requestId: string; answer: string; relayTo?: unknown; relayPrompt?: string }): Promise<CallbackOutcome>
+  onComplete(input: { requestId: string; answer: string; attachments?: Attachment[]; relayTo?: unknown; relayPrompt?: string }): Promise<CallbackOutcome>
   onFail(input: { requestId: string; error: string }): Promise<CallbackOutcome>
-  onNotify(input: { conversationKey: string; text: string }): Promise<CallbackOutcome>
+  onNotify(input: NotifyInput): Promise<CallbackOutcome>
   onContext?(input: { requestId: string }): Promise<CallbackOutcome>
 }
 
@@ -79,10 +80,15 @@ const OP_TO_KIND: Record<string, CallbackKind> = {
   ctx: 'context'
 }
 
+const attachmentSchema = {
+  type: 'array', items: { type: 'string' }, maxItems: 5,
+  description: '~/agent-output/feishu/<done id or notify ck>/ file:name, image:name or inline:name. notify id=unique run ID.'
+} as const
+
 export const COMPACT_MCP_TOOLS = [
   {
     name: 'feishu',
-    description: 'done/fail/prog/ctx(id,t?,st?,to?,msg?)|notify(ck,t)',
+    description: 'done/fail/prog/ctx(id,t?,st?,to?,msg?)|notify(ck,t?)',
     inputSchema: {
       type: 'object' as const,
       properties: {
@@ -92,7 +98,8 @@ export const COMPACT_MCP_TOOLS = [
         t: { type: 'string' as const },
         st: { type: 'string' as const },
         to: { type: 'string' as const },
-        msg: { type: 'string' as const }
+        msg: { type: 'string' as const },
+        attachments: attachmentSchema
       },
       required: ['op'] as const
     }
@@ -126,8 +133,12 @@ export const LEGACY_MCP_TOOLS = LEGACY_TOOL_SPECS.map(([name, description, props
   description,
   inputSchema: {
     type: 'object' as const,
-    properties: Object.fromEntries(Object.entries(props).map(([k, d]) => [k, { type: 'string' as const, description: d }])),
-    required
+    properties: {
+      ...Object.fromEntries(Object.entries(props).map(([k, d]) => [k, { type: 'string' as const, description: d }])),
+      ...(name === 'feishu_bots_notify' ? { id: { type: 'string' } } : {}),
+      ...(name === 'feishu_bots_notify' || name === 'feishu_bots_complete' ? { attachments: attachmentSchema } : {})
+    },
+    required: required.filter(key => key !== 'answer' && !(key === 'text' && name === 'feishu_bots_notify'))
   }
 }))
 
@@ -281,9 +292,23 @@ export class LocalCallbackServer {
   }
 
   private async dispatchCallback(kind: CallbackKind, body: Record<string, unknown>): Promise<CallbackOutcome> {
+    let attachments: Attachment[] | undefined
+    if (body.attachments !== undefined) {
+      if (kind !== 'notify' && kind !== 'complete') return { ok: false, code: 'invalid_params', message: '仅 done 和 notify 支持附件。' }
+      const fields = kind === 'notify' ? ['text', 't'] : ['answer', 't']
+      if (fields.some(key => body[key] != null && typeof body[key] !== 'string')) {
+        return { ok: false, code: 'invalid_params', message: '附件正文需要字符串。' }
+      }
+      try { attachments = parseAttachments(body.attachments) }
+      catch (err) { return { ok: false, code: 'invalid_params', message: errText(err) } }
+    }
     if (kind === 'notify') {
       const ck = reqAnyField(body, ['conversation_key', 'ck']); if (typeof ck !== 'string') return ck
-      const text = reqAnyField(body, ['text', 't'], false); return typeof text === 'string' ? this.handlers.onNotify({ conversationKey: ck, text }) : text
+      const text = reqAnyField(body, ['text', 't'], false)
+      if (typeof text !== 'string' && !attachments) return text
+      const runId = optAnyField(body, ['id'])
+      return this.handlers.onNotify({ conversationKey: ck, text: typeof text === 'string' ? text : '',
+        ...(attachments ? { attachments, runId } : {}) })
     }
     const requestId = reqAnyField(body, ['request_id', 'id']); if (typeof requestId !== 'string') return requestId
     if (kind === 'context') {
@@ -297,7 +322,7 @@ export class LocalCallbackServer {
     }
     if (kind === 'complete') {
       const answer = reqAnyField(body, ['answer', 't'], false)
-      if (typeof answer !== 'string') return answer
+      if (typeof answer !== 'string' && !attachments) return answer
       const rawTo =
         Object.prototype.hasOwnProperty.call(body, 'to') && body.to !== undefined && body.to !== null
           ? body.to
@@ -308,7 +333,8 @@ export class LocalCallbackServer {
       const relayPrompt = optAnyField(body, ['msg', 'relay_prompt', 'handoff'])
       return this.handlers.onComplete({
         requestId,
-        answer,
+        answer: typeof answer === 'string' ? answer : '',
+        ...(attachments ? { attachments } : {}),
         ...(relayTo !== undefined ? { relayTo } : {}),
         ...(relayPrompt !== undefined ? { relayPrompt } : {})
       })

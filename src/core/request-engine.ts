@@ -2,6 +2,7 @@
 // Bot progress/complete/fail/notify callbacks, timeout sweeping, and reconnect delivery flush.
 import { randomUUID } from 'node:crypto'
 import type { CallbackOutcome, RelayCallbackResult } from '../bridge/callback-server'
+import { fingerprint, uploadAttachments, type Attachment, type NotifyInput } from './attachments'
 import { buildLocalCommandCard, buildNoticeCard } from '../feishu/cards'
 import { buildMessageContext, CONTEXT_LIMITS, preparePromptWithContext } from '../feishu/context'
 import type { FeishuClient, FeishuIncomingMessage, FeishuReplyResult } from '../feishu/types'
@@ -26,10 +27,12 @@ import {
   authorizeRecordDelivery,
   buildRecordCard,
   deliverBotNotify,
+  deliveryGuard,
   deliverLateResult,
   deliverTerminalCard,
   ownerDmTargetFor,
   postNewCard,
+  resolveEffectiveOwnerDm,
   sendOwnerDmCard,
   type DeliveryEnv
 } from './request-flow'
@@ -74,6 +77,7 @@ function formatUptime(ms: number): string {
 
 export interface IncomingResult { handled: boolean; reason?: string; requestId?: string }
 export interface RequestEngineEnv {
+  attachmentRoot?: string
   store: BridgeStore
   dispatcher: BotDispatcher
   getSettings: () => GlobalSettings
@@ -122,7 +126,7 @@ export class RequestEngine {
 
   private deliveryEnv(): DeliveryEnv {
     return {
-      store: this.env.store, getBot: (id) => this.env.store.getBot(id), getClient: this.env.getClient,
+      attachmentRoot: this.env.attachmentRoot, store: this.env.store, getBot: (id) => this.env.store.getBot(id), getClient: this.env.getClient,
       emitSnapshot: this.env.emitSnapshot, now: this.env.now, log: this.env.log,
       trackBackground: (t) => this.trackBackground(t), getPendingReaction: (id) => this.pendingReactions.get(id)
     }
@@ -417,6 +421,7 @@ export class RequestEngine {
   async handleBotComplete(input: {
     requestId: string
     answer: string
+    attachments?: Attachment[]
     relayTo?: unknown
     relayPrompt?: string
   }): Promise<CallbackOutcome> {
@@ -431,7 +436,9 @@ export class RequestEngine {
       return rootRec?.promptText || beforeSettle.promptText
     })()
 
-    const outcome = await this.transitionTerminal(input.requestId, 'completed', () => ({ finalAnswer: input.answer }))
+    const outcome = input.attachments
+      ? await this.completeWithAttachments(input.requestId, input.answer, input.attachments)
+      : await this.transitionTerminal(input.requestId, 'completed', () => ({ finalAnswer: input.answer }))
     if (!outcome.ok || input.relayTo === undefined) return outcome
 
     const settled = this.env.store.getRequest(input.requestId)
@@ -646,7 +653,8 @@ export class RequestEngine {
           { chatId: relayRecord.chatId, anchorMessageId, replyInThread: Boolean(sourceRecord.threadId) },
           initialCard,
           relayRecord.requestId,
-          this.env.log
+          this.env.log,
+          deliveryGuard(this.deliveryEnv(), relayRecord, targetClient)
         )
         if (!sentReply.messageId) throw new Error('Feishu returned no message_id')
       } catch (err) {
@@ -767,8 +775,52 @@ export class RequestEngine {
     return this.transitionTerminal(input.requestId, 'failed', () => ({ errorMessage: input.error }))
   }
 
-  handleBotNotify = (input: { conversationKey: string; text: string }): Promise<CallbackOutcome> =>
-    deliverBotNotify(this.deliveryEnv(), input)
+  handleBotNotify(input: NotifyInput): Promise<CallbackOutcome> {
+    const send = () => deliverBotNotify(this.deliveryEnv(), input)
+    return input.attachments ? this.withRequestLock(`notify:${input.conversationKey}`, send) : send()
+  }
+
+  private completeWithAttachments(requestId: string, answer: string, attachments: Attachment[]): Promise<CallbackOutcome> {
+    return this.withRequestLock(requestId, async (): Promise<CallbackOutcome> => {
+      const record = this.env.store.getRequest(requestId)
+      if (!record || record.kind === 'notify') return { ok: false, code: 'not_found', message: 'Unknown request_id' }
+      const env = this.deliveryEnv()
+      const signature = fingerprint([answer, attachments])
+      // A failed delivery resumes with the stored resource keys, even after the local files are gone.
+      if (record.media?.fingerprint === signature && record.status !== 'posted') {
+        const retry = await deliverTerminalCard(env, record)
+        env.emitSnapshot()
+        return retry
+      }
+      const late = record.outcome === 'timeout' && !record.deliveredLate
+      if (!late && (record.outcome || record.status === 'posted')) return alreadySettledOutcome(record)
+      const auth = authorizeRecordDelivery(env, record)
+      if (!auth.ok) return { ok: false, code: 'forbidden', message: auth.message }
+      const client = env.getClient(record.botId)
+      if (!client) return { ok: false, code: 'unavailable', message: '飞书未连接，请重连后重试。' }
+      const ownerDm = resolveEffectiveOwnerDm(record, auth.bot, auth.ownerState)
+      const check = deliveryGuard(env, { ...record, ownerDm }, client)
+      let media
+      try {
+        media = await uploadAttachments(client, attachments, signature, check, record.requestId, env.attachmentRoot)
+        check()
+      } catch (err) { return { ok: false, code: 'delivery_failed', message: errText(err) } }
+      const at = env.now()
+      const staged = await env.store.updateRequest(requestId, cur => ({
+        ...cur, media, ownerDm, finalAnswer: answer, status: 'completed', outcome: 'completed',
+        deliveredLate: late, completedAt: at, updatedAt: at, errorMessage: undefined,
+        progressMessageId: (late && cur.status === 'posted') || (ownerDm && !cur.ownerDm) ? undefined : cur.progressMessageId,
+        deliveryBlocked: undefined, deliveryError: undefined
+      }))
+      if (!staged) return { ok: false, code: 'not_found', message: 'Unknown request_id' }
+      this.clearTimer(requestId)
+      this.lazyContexts.delete(requestId)
+      const result = await deliverTerminalCard(env, staged)
+      this.env.onRequestSettled?.(requestId)
+      this.env.emitSnapshot()
+      return result
+    })
+  }
 
   async handleBotContext(input: { requestId: string }): Promise<CallbackOutcome> {
     await this.env.store.load()

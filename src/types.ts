@@ -347,6 +347,12 @@ export interface BridgeRequestRecord {
   ownerDm?: { chatId?: string; openId: string }
   progressHistory: ProgressEntry[]
   finalAnswer?: string
+  media?: {
+    fingerprint: string
+    items: { type: 'image' | 'file' | 'inline'; key: string }[]
+    sent: number
+    lastId?: string
+  }
   errorMessage?: string
   deliveryError?: string
   deliveryBlocked?: boolean

@@ -61,6 +61,7 @@ export interface SecretStore {
 }
 export type FeishuClientFactory = (bot: BotProfile, appSecret: string) => FeishuClient
 export interface BotManagerOptions {
+  attachmentRoot?: string
   store: BridgeStore; secrets: SecretStore; dispatcher: BotDispatcher; getSettings: () => GlobalSettings
   clientFactory?: FeishuClientFactory; discoverLocalOrcaBots?: () => Promise<LocalOrcaBot[]>
   usageTracker?: UsageTracker | null; startupUsageRefreshDelayMs?: number
@@ -128,7 +129,7 @@ export class BotManager {
     this.onSnapshotChanged = opts.onSnapshotChanged; this.now = opts.now ?? Date.now; this.log = opts.log ?? (() => undefined)
     this.clientFactory = opts.clientFactory ?? ((bot, appSecret) => new FeishuWsClient({ appId: bot.appId, appSecret, domain: bot.domain, log: this.log }))
     this.engine = new RequestEngine({
-      store: this.store, dispatcher: opts.dispatcher, getSettings: this.getSettings,
+      attachmentRoot: opts.attachmentRoot, store: this.store, dispatcher: opts.dispatcher, getSettings: this.getSettings,
       getClient: (id) => this.runtimes.get(id)?.client ?? null,
       updateClientStatus: (id, status) => { const rt = this.runtimes.get(id); if (rt) rt.status = status },
       serializeGuard: (fn) => this.serializeGuard(fn), emitSnapshot: () => this.emitSnapshot(),
@@ -554,10 +555,10 @@ export class BotManager {
   handleIncomingMessage = async (botId: string, msg: FeishuIncomingMessage): Promise<IncomingResult> =>
     (await this.engine.acceptIncomingMessage(botId, msg)).completion
   handleBotProgress = (i: { requestId: string; text: string; stage?: string }) => this.engine.handleBotProgress(i)
-  handleBotComplete = (i: { requestId: string; answer: string; relayTo?: unknown; relayPrompt?: string }) =>
+  handleBotComplete = (i: Parameters<RequestEngine['handleBotComplete']>[0]) =>
     this.engine.handleBotComplete(i)
   handleBotFail = (i: { requestId: string; error: string }) => this.engine.handleBotFail(i)
-  handleBotNotify = (i: { conversationKey: string; text: string }) => this.engine.handleBotNotify(i)
+  handleBotNotify = (i: Parameters<RequestEngine['handleBotNotify']>[0]) => this.engine.handleBotNotify(i)
   handleBotContext = (i: { requestId: string }) => this.engine.handleBotContext(i)
   sweepTimeouts = (nowOverride?: number) => this.engine.sweepTimeouts(nowOverride)
   flushPendingDeliveries = (targetBotId?: string) => this.engine.flushPendingDeliveries(targetBotId)

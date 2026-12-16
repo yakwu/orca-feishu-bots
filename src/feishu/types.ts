@@ -64,7 +64,16 @@ export type FeishuMessageHandler = (
 
 export type FeishuStatusHandler = (status: BotConnectionSnapshot) => void
 
+export interface MediaMessage {
+  type: 'image' | 'file'
+  key: string
+  uuid: string
+  destination: FeishuReceiveTarget | { messageId: string; replyInThread: boolean }
+}
+
 export interface FeishuClient {
+  uploadMedia?(type: 'image' | 'file', name: string, data: Uint8Array<ArrayBuffer>): Promise<string>
+  sendMedia?(message: MediaMessage): Promise<FeishuReplyResult>
   start(onMessage: FeishuMessageHandler, onStatus?: FeishuStatusHandler): Promise<void>
   stop(): Promise<void>
   getStatus(): BotConnectionSnapshot

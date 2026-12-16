@@ -53,11 +53,11 @@ function runMcpLines(
 }
 
 describe('LocalCallbackServer + scripts/mcp-bridge.ts end-to-end', () => {
-  test('enforces compact single-tool feishu schema (<= 360 chars), serves compact + legacy 4 tools, /callback/context, and ORCA_FEISHU_LEGACY_TOOLS=1 fallback', async () => {
+  test('enforces compact single-tool feishu schema (<= 580 chars), serves compact + legacy 4 tools, /callback/context, and ORCA_FEISHU_LEGACY_TOOLS=1 fallback', async () => {
     const compactChars = JSON.stringify(COMPACT_MCP_TOOLS).length
     const legacyChars = JSON.stringify(LEGACY_MCP_TOOLS).length
-    assert.ok(compactChars <= 360, `Expected compact MCP schema <= 360 chars, got ${compactChars}`)
-    assert.ok(compactChars / legacyChars < 0.2, `Expected >80% schema reduction (${compactChars} vs ${legacyChars})`)
+    assert.ok(compactChars <= 580, `Expected compact MCP schema <= 580 chars, got ${compactChars}`)
+    assert.ok(compactChars / legacyChars < 0.23, `Expected >77% schema reduction (${compactChars} vs ${legacyChars})`)
 
     const dir = await mkdtemp(join(tmpdir(), 'feishu-bots-e2e-'))
     const runtimeFile = join(dir, 'runtime.json')
@@ -153,6 +153,18 @@ describe('LocalCallbackServer + scripts/mcp-bridge.ts end-to-end', () => {
           { jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'feishu_bots_complete', arguments: { request_id: 'req_old', answer: 'Legacy done', relay_to: 'Architect', relay_prompt: 'Check arch' } } },
           { jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'feishu_bots_fail', arguments: { request_id: 'req_old2', error: 'Legacy fail' } } },
           { jsonrpc: '2.0', id: 12, method: 'tools/call', params: { name: 'feishu_bots_notify', arguments: { conversation_key: 'conv_old', text: 'Legacy notify' } } },
+          { jsonrpc: '2.0', id: 14, method: 'tools/call', params: { name: 'feishu', arguments: {
+            op: 'notify', ck: 'conv_job', id: 'day-1', attachments: ['file:日报.pdf', 'image:chart.png']
+          } } },
+          { jsonrpc: '2.0', id: 15, method: 'tools/call', params: { name: 'feishu', arguments: {
+            op: 'done', id: 'req_img', t: '图表', attachments: '["inline:chart.png"]'
+          } } },
+          { jsonrpc: '2.0', id: 16, method: 'tools/call', params: { name: 'feishu_bots_complete', arguments: {
+            request_id: 'req_legacy', attachments: ['file:demo.zip']
+          } } },
+          { jsonrpc: '2.0', id: 17, method: 'tools/call', params: { name: 'feishu', arguments: {
+            op: 'notify', ck: 'conv_job', t: 'invalid', attachments: ['file:../secret']
+          } } },
           // Non-string fanout `to` is forwarded to handler so RequestEngine can reject fanout gracefully without dropping answer:
           { jsonrpc: '2.0', id: 13, method: 'tools/call', params: { name: 'feishu', arguments: { op: 'done', id: 'req_fan', t: 'Done', to: ['Reviewer', 'Architect'] } } }
         ],
@@ -179,12 +191,20 @@ describe('LocalCallbackServer + scripts/mcp-bridge.ts end-to-end', () => {
         assert.equal(parseCall(id).isError, false)
         assert.equal(parseCall(id).body.ok, true)
       }
+      assert.equal(parseCall(17).body.code, 'invalid_params')
+      for (const id of [14, 15, 16]) assert.equal(parseCall(id).body.ok, true)
+      assert.deepEqual(seenCalls.find(c => (c.payload as { runId?: string }).runId === 'day-1')?.payload, {
+        conversationKey: 'conv_job', runId: 'day-1', text: '',
+        attachments: [{ type: 'file', name: '日报.pdf' }, { type: 'image', name: 'chart.png' }]
+      })
       const completeByReq = new Map(
         seenCalls
           .filter((c) => c.kind === 'complete')
           .map((c) => c.payload as Record<string, unknown>)
           .map((p) => [String(p.requestId), p])
       )
+      assert.deepEqual(completeByReq.get('req_img'), { requestId: 'req_img', answer: '图表', attachments: [{ type: 'inline', name: 'chart.png' }] })
+      assert.deepEqual(completeByReq.get('req_legacy'), { requestId: 'req_legacy', answer: '', attachments: [{ type: 'file', name: 'demo.zip' }] })
       assert.deepEqual(completeByReq.get('req_42'), { requestId: 'req_42', answer: 'All passed!', relayTo: 'Reviewer', relayPrompt: 'Please review' })
       assert.deepEqual(completeByReq.get('req_old'), { requestId: 'req_old', answer: 'Legacy done', relayTo: 'Architect', relayPrompt: 'Check arch' })
       assert.deepEqual(completeByReq.get('req_fan'), { requestId: 'req_fan', answer: 'Done', relayTo: ['Reviewer', 'Architect'] })

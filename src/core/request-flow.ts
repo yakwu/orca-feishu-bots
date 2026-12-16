@@ -6,6 +6,7 @@ import { buildNotifyCard, buildStageCard, type BuildStageCardParams } from '../f
 import type { FeishuClient, FeishuIncomingMessage, FeishuReplyResult } from '../feishu/types'
 import type { BotProfile, BridgeRequestRecord, ConversationBinding, FeishuChatType, OwnerPairingState } from '../types'
 import { buildBotScope, evaluateNotifyTarget, parseAllowedChatIds, type NotifyTargetDecision } from './guard'
+import { fingerprint, inlineKeys, sendNativeAttachments, uploadAttachments, type NotifyInput } from './attachments'
 import { formatRelayCardNote } from './group-relay'
 import type { BridgeStore } from './store'
 import { errText } from './utils'
@@ -13,6 +14,7 @@ import { errText } from './utils'
 export { errText } from './utils'
 
 export interface DeliveryEnv {
+  attachmentRoot?: string
   store: BridgeStore
   getBot: (botId: string) => BotProfile | undefined
   getClient: (botId: string) => FeishuClient | null
@@ -65,7 +67,7 @@ export function authorizeRecordDelivery(
   return decision.allowed ? { ok: true, bot, ownerState } : { ok: false, reason: decision.reason, message: decision.message }
 }
 
-function resolveEffectiveOwnerDm(
+export function resolveEffectiveOwnerDm(
   target: { chatType: FeishuChatType; ownerDm?: BridgeRequestRecord['ownerDm'] },
   bot: BotProfile,
   ownerState: OwnerPairingState
@@ -220,6 +222,16 @@ async function recordDeliveryFailure(env: DeliveryEnv, staged: BridgeRequestReco
   return { ok: false, code: 'delivery_failed', message }
 }
 
+function mediaGuard(env: DeliveryEnv, record: BridgeRequestRecord, client: FeishuClient) {
+  return () => {
+    const current = authorizeRecordDelivery(env, record)
+    if (!current.ok || client !== env.getClient(record.botId) ||
+        (record.chatType === 'group' && !record.ownerDm && current.bot.groupReplyMode === 'owner-dm')) {
+      throw new Error('投递权限、目标或连接已变更。')
+    }
+  }
+}
+
 export async function deliverTerminalCard(env: DeliveryEnv, staged: BridgeRequestRecord): Promise<CallbackOutcome> {
   const outcome = staged.outcome!
   const auth = authorizeRecordDelivery(env, staged)
@@ -228,21 +240,43 @@ export async function deliverTerminalCard(env: DeliveryEnv, staged: BridgeReques
   if (!client) return recordDeliveryFailure(env, staged, 'Feishu transport not connected')
 
   const effectiveOwnerDm = resolveEffectiveOwnerDm(staged, auth.bot, auth.ownerState)
+  const images = inlineKeys(staged.media)
+  let nativeId: string | undefined
+  if (staged.media) {
+    // Pin a private redirect before sending. A retry must never patch the original public progress card.
+    if (effectiveOwnerDm && !staged.ownerDm) {
+      await env.store.updateRequest(staged.requestId, cur => ({ ...cur, ownerDm: effectiveOwnerDm, progressMessageId: undefined }))
+    }
+    const target = { ...staged, ownerDm: effectiveOwnerDm }
+    const destination = effectiveOwnerDm
+      ? { receiveIdType: 'open_id' as const, receiveId: effectiveOwnerDm.openId }
+      : { messageId: staged.messageId, replyInThread: Boolean(staged.threadId) }
+    try {
+      const media = await sendNativeAttachments(client, staged.requestId, staged.media, destination,
+        mediaGuard(env, target, client), async state => {
+          await env.store.updateRequest(staged.requestId, cur => ({ ...cur, media: state }))
+        })
+      nativeId = media.lastId
+    } catch (err) { return recordDeliveryFailure(env, staged, errText(err)) }
+  }
   const card = buildRecordCard(
     staged, auth.bot,
-    { stage: outcome, progressHistory: staged.progressHistory, finalAnswer: staged.finalAnswer, errorMessage: staged.errorMessage },
+    { stage: outcome, progressHistory: staged.progressHistory, inlineKeys: images,
+      finalAnswer: staged.finalAnswer || (nativeId && !images?.length ? '附件已发送。' : undefined), errorMessage: staged.errorMessage },
     effectiveOwnerDm
   )
-  const sent = await deliverCardPatchOrNew({
-    env, client, record: staged, effectiveOwnerDm,
-    canPatch: Boolean(staged.progressMessageId && (!effectiveOwnerDm || staged.ownerDm)),
-    patchCard: card, fallbackCard: card, uuid: `${staged.requestId}-${outcome}`, usePostNewFallback: false
-  })
+  const canPatch = Boolean(staged.progressMessageId && (!effectiveOwnerDm || staged.ownerDm))
+  const sent = nativeId && !canPatch && !staged.finalAnswer && !images?.length
+    ? { ok: true as const, reply: { messageId: nativeId, repliedInThread: Boolean(staged.threadId && !effectiveOwnerDm) }, patched: false }
+    : await deliverCardPatchOrNew({
+        env, client, record: staged, effectiveOwnerDm, canPatch,
+        patchCard: card, fallbackCard: card, uuid: `${staged.requestId}-${outcome}`, usePostNewFallback: Boolean(staged.deliveredLate)
+      })
   if (!sent.ok) return recordDeliveryFailure(env, staged, sent.error)
 
   const postedAt = env.now()
   await env.store.updateRequest(staged.requestId, (cur) => ({
-    ...cur, status: 'posted', ownerDm: effectiveOwnerDm ?? cur.ownerDm,
+    ...cur, status: 'posted', media: undefined, ownerDm: effectiveOwnerDm ?? cur.ownerDm,
     replyMessageId: sent.reply.messageId, repliedInThread: sent.reply.repliedInThread ?? cur.repliedInThread,
     deliveryError: undefined, deliveryBlocked: undefined, postedAt, updatedAt: postedAt
   }))
@@ -250,7 +284,7 @@ export async function deliverTerminalCard(env: DeliveryEnv, staged: BridgeReques
     requestId: staged.requestId, messageId: staged.messageId, reactionId: staged.reactionId,
     addDone: outcome === 'completed' && !effectiveOwnerDm
   })
-  return { ok: true }
+  return staged.deliveredLate && !sent.patched ? { ok: true, delivery: 'new_message' } : { ok: true }
 }
 
 export async function deliverLateResult(
@@ -318,7 +352,7 @@ export async function deliverLateResult(
   }
 }
 
-export async function deliverBotNotify(env: DeliveryEnv, input: { conversationKey: string; text: string }): Promise<CallbackOutcome> {
+export async function deliverBotNotify(env: DeliveryEnv, input: NotifyInput): Promise<CallbackOutcome> {
   await env.store.load()
   const binding: ConversationBinding | undefined = env.store.getBinding(input.conversationKey)
   if (!binding) return { ok: false, code: 'not_found', message: 'Unknown conversation_key: use the conversation_key from a Feishu webhook payload.' }
@@ -339,33 +373,57 @@ export async function deliverBotNotify(env: DeliveryEnv, input: { conversationKe
   const client = env.getClient(bot.id)
   if (!client) return { ok: false, code: 'unavailable', message: `Feishu transport for ${bot.name} is offline; reconnect and retry.` }
 
-  const notifyId = `ntf_${randomUUID()}`
-  const card = buildNotifyCard({ botName: binding.targetBot, notifyId, text: input.text, source: ownerDm ? { chatId: binding.chatId, domain: bot.domain } : undefined })
-  let reply: FeishuReplyResult | undefined, errorMessage: string | undefined
-  try {
-    reply = ownerDm
-      ? { ...(await sendOwnerDmCard(client, ownerDm, card, notifyId, env.log)), repliedInThread: false }
-      : await postNewCard(
-          client,
-          { chatId: binding.chatId, anchorMessageId: binding.chatType === 'group' && !binding.threadOrRootId.startsWith('dm:') ? binding.lastMessageId : undefined, replyInThread: binding.threadOrRootId.startsWith('thread:') },
-          card, notifyId, env.log
-        )
-  } catch (err) { errorMessage = errText(err) }
-
+  const signature = input.attachments ? fingerprint([binding.conversationKey, input.runId, input.text, input.attachments]) : undefined
   const at = env.now()
-  await env.store.saveRequest({
+  const previous = signature ? env.store.findMediaNotify(signature, input.runId ? 0 : at - 300_000) : undefined
+  if (previous && previous.outcome === 'completed') return { ok: true, delivery: 'new_message', notify_id: previous.requestId }
+  const notifyId = previous ? previous.requestId : `ntf_${randomUUID()}`
+  const record: BridgeRequestRecord = previous ?? {
     requestId: notifyId, botId: bot.id, appId: bot.appId, tenantAppScope: binding.tenantAppScope,
     kind: 'notify', messageId: binding.lastMessageId, chatId: binding.chatId, chatType: binding.chatType,
     conversationKey: binding.conversationKey, senderOpenId: '', senderName: binding.targetBot,
     rawText: '', promptText: input.text, targetBot: binding.targetBot, status: 'posted',
-    outcome: errorMessage ? 'failed' : 'completed', ownerDm,
-    replyMessageId: reply?.messageId, repliedInThread: reply?.repliedInThread,
-    progressHistory: [], errorMessage, createdAt: at, updatedAt: at, completedAt: at, postedAt: at, deadlineAt: at
+    outcome: 'failed', ownerDm, progressHistory: [], createdAt: at, updatedAt: at, completedAt: at, postedAt: at, deadlineAt: at
+  }
+  const anchorMessageId = binding.chatType === 'group' && !binding.threadOrRootId.startsWith('dm:') ? record.messageId : undefined
+  const replyInThread = binding.threadOrRootId.startsWith('thread:')
+  let reply: FeishuReplyResult | undefined, errorMessage: string | undefined
+  try {
+    if (input.attachments && signature) {
+      if (record.ownerDm?.openId !== ownerDm?.openId) throw new Error('通知目标已变更。')
+      const check = mediaGuard(env, record, client)
+      if (!record.media) {
+        record.media = await uploadAttachments(client, input.attachments, signature, check, env.attachmentRoot)
+        await env.store.saveRequest(record)
+      }
+      const destination = ownerDm ? { receiveIdType: 'open_id' as const, receiveId: ownerDm.openId }
+        : anchorMessageId ? { messageId: anchorMessageId, replyInThread }
+        : { receiveIdType: 'chat_id' as const, receiveId: binding.chatId }
+      record.media = await sendNativeAttachments(client, notifyId, record.media, destination, check, async state => {
+        record.media = state
+        await env.store.saveRequest(record)
+      })
+      if (record.media.lastId) reply = { messageId: record.media.lastId, repliedInThread: Boolean(anchorMessageId && replyInThread && !ownerDm) }
+    }
+    const images = inlineKeys(record.media)
+    if (input.text || images?.length) {
+      const card = buildNotifyCard({ botName: binding.targetBot, notifyId, text: input.text, inlineKeys: images,
+        source: ownerDm ? { chatId: binding.chatId, domain: bot.domain } : undefined })
+      reply = ownerDm
+        ? { ...(await sendOwnerDmCard(client, ownerDm, card, notifyId, env.log)), repliedInThread: false }
+        : await postNewCard(client, { chatId: binding.chatId, anchorMessageId, replyInThread }, card, notifyId, env.log)
+    }
+  } catch (err) { errorMessage = errText(err) }
+
+  await env.store.saveRequest({
+    ...record, outcome: errorMessage ? 'failed' : 'completed', updatedAt: env.now(), errorMessage,
+    media: !errorMessage && record.media ? { ...record.media, items: [] } : record.media,
+    replyMessageId: reply?.messageId, repliedInThread: reply?.repliedInThread
   }).catch(() => env.log(`notify ${notifyId} history write failed`))
 
   if (!errorMessage) await env.store.touchBinding(binding.conversationKey, at).catch(() => undefined)
   env.emitSnapshot()
   return errorMessage
-    ? { ok: false, code: 'delivery_failed', message: `Feishu rejected the message: ${errorMessage}`, notify_id: notifyId }
+    ? { ok: false, code: 'delivery_failed', message: input.attachments ? errorMessage : `Feishu rejected the message: ${errorMessage}`, notify_id: notifyId }
     : { ok: true, delivery: 'new_message', notify_id: notifyId }
 }

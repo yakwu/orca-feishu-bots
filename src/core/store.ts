@@ -67,6 +67,7 @@ export const toStrictJson = <T>(value: T): JsonValue => JSON.parse(JSON.stringif
 const cloneBinding = (b: ConversationBinding): ConversationBinding => ({ ...b })
 const cloneRequest = (r: BridgeRequestRecord): BridgeRequestRecord => ({
   ...r,
+  ...(r.media ? { media: structuredClone(r.media) } : {}),
   ...(r.ownerDm ? { ownerDm: { ...r.ownerDm } } : {}),
   ...(r.relayChain ? { relayChain: [...r.relayChain] } : {}),
   ...(r.usage ? { usage: structuredClone(r.usage) } : {}),
@@ -800,6 +801,13 @@ export class BridgeStore {
   }
 
   hasRequestForMessage = (botId: string, messageId: string): boolean => this.messageRequestKeys.has(dedupeKey(botId, messageId))
+
+  findMediaNotify(signature: string, since: number): BridgeRequestRecord | undefined {
+    for (const record of this.requestsMap.values()) {
+      if (record.kind === 'notify' && record.media?.fingerprint === signature && record.updatedAt >= since) return cloneRequest(record)
+    }
+    return undefined
+  }
 
   listAllRequests(): BridgeRequestRecord[] {
     return Array.from(this.requestsMap.values()).sort((a, b) => a.createdAt - b.createdAt).map(cloneRequest)

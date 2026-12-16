@@ -8,6 +8,7 @@ import {
   FEISHU_HTTP_TIMEOUT_MS,
   fallbackReplyUuid,
   type FeishuBotInfo,
+  type MediaMessage,
   type FeishuMessageItem,
   type FeishuReceiveTarget,
   type FeishuReplyResult
@@ -105,15 +106,19 @@ export class FeishuOpenApiClient {
     })
   }
 
-  private async apiRequest<T>(method: string, path: string, payload?: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
-    const deadline = withDeadline(signal)
+  private async apiRequest<T>(method: string, path: string, payload?: Record<string, unknown> | FormData, signal?: AbortSignal): Promise<T> {
+    const deadline = withDeadline(signal, payload instanceof FormData ? 60_000 : FEISHU_HTTP_TIMEOUT_MS)
     for (let attempt = 0; attempt < 2; attempt++) {
       deadline.throwIfAborted()
       const token = await this.getTenantAccessToken(deadline)
       deadline.throwIfAborted()
       const res = await this.fetchImpl(`${this.domain}${path}`, {
-        method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json; charset=utf-8' },
-        body: payload ? JSON.stringify(payload) : undefined, signal: deadline
+        method, redirect: 'error', signal: deadline,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          ...(payload instanceof FormData ? {} : { 'Content-Type': 'application/json; charset=utf-8' })
+        },
+        body: payload instanceof FormData ? payload : JSON.stringify(payload)
       })
       const body = (await res.json()) as { code?: number; msg?: string; data?: T } & T
       if (attempt === 0 && (body?.code === 99991663 || body?.code === 99991661)) {
@@ -147,7 +152,7 @@ export class FeishuOpenApiClient {
     catch (err) { this.log(`deleteReaction warning: ${errText(err)}`) }
   }
 
-  private async sendReplyInternal(p: { messageId: string; msgType: 'interactive' | 'text'; content: string; replyInThread: boolean; uuid?: string }): Promise<FeishuReplyResult> {
+  private async sendReplyInternal(p: { messageId: string; msgType: 'interactive' | 'text' | 'image' | 'file'; content: string; replyInThread: boolean; uuid?: string }): Promise<FeishuReplyResult> {
     const endpoint = `/open-apis/im/v1/messages/${encodeURIComponent(p.messageId)}/reply`
     const attempt = async (inThread: boolean, uuid?: string): Promise<FeishuReplyResult> => {
       const data = await this.apiRequest<{ message_id?: string; thread_id?: string }>('POST', endpoint, {
@@ -159,6 +164,8 @@ export class FeishuOpenApiClient {
     if (!p.replyInThread) return attempt(false, p.uuid)
     try { return await attempt(true, p.uuid) }
     catch (err) {
+      // A lost response may hide a successful send. Only change UUID on explicit rejection.
+      if ((p.msgType === 'image' || p.msgType === 'file') && !(err as { feishuCode?: number })?.feishuCode) throw err
       this.log(`reply_in_thread rejected, falling back to quoted reply: ${errText(err)}`)
       return attempt(false, fallbackReplyUuid(p.uuid))
     }
@@ -174,10 +181,34 @@ export class FeishuOpenApiClient {
   replyText = (p: { messageId: string; text: string; replyInThread: boolean; uuid?: string }) =>
     this.sendReplyInternal({ messageId: p.messageId, msgType: 'text', content: JSON.stringify({ text: p.text }), replyInThread: p.replyInThread, uuid: p.uuid })
 
+  async uploadMedia(type: 'image' | 'file', name: string, data: Uint8Array<ArrayBuffer>): Promise<string> {
+    const form = new FormData()
+    if (type === 'file') {
+      form.set('file_type', 'stream')
+      form.set('file_name', name)
+    } else form.set('image_type', 'message')
+    form.set(type, new Blob([data]), name)
+    const result = await this.apiRequest<Record<string, string>>('POST', `/open-apis/im/v1/${type}s`, form)
+    const key = result[`${type}_key`]
+    if (typeof key !== 'string' || !key.trim() || key.length > 256) throw new Error('飞书未返回有效的资源标识。')
+    return key
+  }
+
+  async sendMedia({ type, key, destination, uuid }: MediaMessage): Promise<FeishuReplyResult> {
+    const content = JSON.stringify({ [`${type}_key`]: key })
+    if ('messageId' in destination) return this.sendReplyInternal({ ...destination, msgType: type, content, uuid })
+    const sent = await this.createMessage(destination, type, content, uuid)
+    return { ...sent, repliedInThread: false }
+  }
+
   async sendCard(p: { target: FeishuReceiveTarget; card: Record<string, unknown>; uuid?: string }): Promise<{ messageId: string }> {
+    return this.createMessage(p.target, 'interactive', JSON.stringify(p.card), p.uuid)
+  }
+
+  private async createMessage(target: FeishuReceiveTarget, type: string, content: string, uuid?: string) {
     const data = await this.apiRequest<{ message_id?: string }>(
-      'POST', `/open-apis/im/v1/messages?receive_id_type=${encodeURIComponent(p.target.receiveIdType)}`,
-      { receive_id: p.target.receiveId, msg_type: 'interactive', content: JSON.stringify(p.card), ...(p.uuid ? { uuid: p.uuid } : {}) }
+      'POST', `/open-apis/im/v1/messages?receive_id_type=${encodeURIComponent(target.receiveIdType)}`,
+      { receive_id: target.receiveId, msg_type: type, content, ...(uuid ? { uuid } : {}) }
     )
     if (!data.message_id) throw new Error('Feishu message create returned no message_id')
     return { messageId: data.message_id }

@@ -124,6 +124,7 @@ export interface BuildStageCardParams {
   requestId: string
   promptPreview: string
   progressHistory?: readonly ProgressEntry[]
+  inlineKeys?: string[]
   finalAnswer?: string
   errorMessage?: string
   note?: string
@@ -221,7 +222,7 @@ export function buildStageCard(input: BuildStageCardParams): Record<string, unkn
         : [`- 已交由 **${params.botName}** 推进中，等待阶段汇报…`]
     mainText = `**当前进展**\n${lines.join('\n')}`
   } else if (params.stage === 'completed') {
-    mainText = trimTrunc(params.finalAnswer?.trim() || '（Bot 已完成处理，但未返回正文）', CARD_TEXT_LIMITS.answer)
+    mainText = trimTrunc(params.finalAnswer?.trim() || (params.inlineKeys?.length ? '' : '（Bot 已完成处理，但未返回正文）'), CARD_TEXT_LIMITS.answer)
   } else if (params.stage === 'timeout') {
     mainText = trimTrunc(
       params.errorMessage?.trim() ||
@@ -240,7 +241,8 @@ export function buildStageCard(input: BuildStageCardParams): Record<string, unkn
         content: `<font color="grey">${ensureBalancedFences(trimTrunc(params.note, 300))}</font>`
       })
     }
-    elements.push({ tag: 'markdown', content })
+    if (content) elements.push({ tag: 'markdown', content })
+    elements.push(...imageElements(params.inlineKeys))
     if (params.source) {
       elements.push(...sourceElements(params.source))
     }
@@ -261,7 +263,12 @@ export function buildStageCard(input: BuildStageCardParams): Record<string, unkn
   })
 }
 
+function imageElements(keys: string[] = []) {
+  return keys.map(img_key => ({ tag: 'img', img_key, alt: { tag: 'plain_text', content: '图片' } }))
+}
+
 export function buildNotifyCard(params: {
+  inlineKeys?: string[]
   botName: string
   notifyId: string
   text: string
@@ -273,7 +280,9 @@ export function buildNotifyCard(params: {
     ? { chatId: trimTrunc(params.source.chatId, MAX_SOURCE_CHAT_ID_RUNES), domain: params.source.domain }
     : undefined
   return fitCard(trimTrunc(params.text, CARD_TEXT_LIMITS.answer), (content) => {
-    const elements: Record<string, unknown>[] = [{ tag: 'markdown', content }]
+    const elements: Record<string, unknown>[] = []
+    if (content) elements.push({ tag: 'markdown', content })
+    elements.push(...imageElements(params.inlineKeys))
     if (source) {
       elements.push(...sourceElements(source))
     }

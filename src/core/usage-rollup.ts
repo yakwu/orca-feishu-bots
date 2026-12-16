@@ -274,6 +274,7 @@ export function toRequestSummary(
     conversationKey: r.conversationKey,
     targetBot: r.targetBot,
     senderName: displaySenderName(r.senderName),
+    senderRole: r.kind === 'notify' ? undefined : r.senderRole ?? 'owner',
     status: r.status,
     outcome: r.outcome,
     repliedToOwnerDm: r.ownerDm ? true : undefined,

@@ -5,7 +5,7 @@ import type { CallbackOutcome } from '../bridge/callback-server'
 import { buildNotifyCard, buildStageCard, type BuildStageCardParams } from '../feishu/cards'
 import { explicitlyRejected, type FeishuClient, type FeishuIncomingMessage, type FeishuReplyResult } from '../feishu/types'
 import type { BotProfile, BridgeRequestRecord, ConversationBinding, FeishuChatType, OwnerPairingState } from '../types'
-import { buildBotScope, evaluateNotifyTarget, parseAllowedChatIds, type NotifyTargetDecision } from './guard'
+import { buildBotScope, evaluateNotifyTarget, parseAllowedChatIds, permitsGroupMember, type NotifyTargetDecision } from './guard'
 import { fingerprint, inlineKeys, sendNativeAttachments, uploadAttachments, type NotifyInput } from './attachments'
 import { formatRelayCardNote } from './group-relay'
 import type { BridgeStore } from './store'
@@ -59,6 +59,10 @@ export function authorizeRecordDelivery(
   const bot = env.getBot(record.botId)
   if (!bot) return { ok: false, reason: 'bot_removed', message: 'This conversation belongs to a removed bot.' }
   const ownerState = env.store.getOwnerState(bot.id)
+  if (record.senderRole === 'member' && (record.chatType !== 'group' || record.ownerDm ||
+      record.pairedOwnerOpenId !== ownerState.ownerOpenId || !permitsGroupMember(bot, record.senderOpenId))) {
+    return { ok: false, reason: 'member_not_allowed', message: '群成员权限或 Owner 绑定已变更。' }
+  }
   const decision = authorizeDeliveryTarget(
     { chatId: record.chatId, chatType: record.chatType, tenantAppScope: resolveRecordTenantAppScope(env, record, bot), ownerDm: record.ownerDm },
     bot,
@@ -233,7 +237,7 @@ async function recordDeliveryFailure(env: DeliveryEnv, staged: BridgeRequestReco
 }
 
 export function deliveryGuard(env: DeliveryEnv, record: BridgeRequestRecord, client: FeishuClient) {
-  const owner = record.senderOpenId || env.store.getOwnerState(record.botId).ownerOpenId
+  const owner = record.pairedOwnerOpenId || record.senderOpenId || env.store.getOwnerState(record.botId).ownerOpenId
   return () => {
     const current = authorizeRecordDelivery(env, record)
     if (!current.ok || current.ownerState.ownerOpenId !== owner || client !== env.getClient(record.botId) ||

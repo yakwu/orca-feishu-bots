@@ -10,6 +10,7 @@ import {
   CONTEXT_LIMITS,
   describeMessageContent,
   OWNER_REQUEST_HEADER,
+  preparePromptWithContext,
   replaceMentionKeys,
   UNTRUSTED_CONTEXT_CLOSE,
   UNTRUSTED_CONTEXT_OPEN
@@ -270,6 +271,58 @@ describe('FeishuWsClient long connection, ACK & reconnect', () => {
     assert.equal(forced.openId, 'ou_recovered')
     assert.equal(tracker.getSnapshot().botInfoStatus, 'ok')
     tracker.stop()
+  })
+
+  test('sender lookup falls back on deadline and network exceptions', async () => {
+    let aborted = false
+    let calls = 0
+    const api = new FeishuOpenApiClient({
+      appId: 'mock', appSecret: 'mock', domain: 'https://feishu.invalid',
+      fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).includes('tenant_access_token')) return Response.json({ code: 0, tenant_access_token: 'token' })
+        calls++
+        if (calls > 1) throw new Error('network failure')
+        const signal = init!.signal!
+        return new Promise<Response>((_, reject) => {
+          signal.addEventListener('abort', () => {
+            aborted = true
+            reject(signal.reason)
+          }, { once: true })
+        })
+      }) as typeof fetch
+    })
+    assert.equal(await api.resolveSenderName('ou_slow'), undefined)
+    assert.equal(aborted, true)
+    assert.equal(await api.resolveSenderName('ou_error'), undefined)
+    assert.equal(calls, 2)
+  })
+
+  test('sender lookup deduplicates concurrent reads, expires and briefly caches missing permissions', async () => {
+    let calls = 0
+    const api = new FeishuOpenApiClient({
+      appId: 'mock', appSecret: 'mock', domain: 'https://feishu.invalid',
+      fetchImpl: (async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.includes('tenant_access_token')) return Response.json({ code: 0, tenant_access_token: 'token' })
+        calls++
+        if (url.endsWith('/ou_ann?user_id_type=open_id')) return Response.json({ code: 0, data: { user: { name: '小安' } } })
+        return Response.json({ code: 99991672 }, { status: 403 })
+      }) as typeof fetch
+    })
+    const now = Date.now
+    try {
+      assert.deepEqual(await Promise.all([api.resolveSenderName('ou_ann'), api.resolveSenderName('ou_ann')]), ['小安', '小安'])
+      assert.equal(await api.resolveSenderName('ou_ann'), '小安')
+      assert.equal(calls, 1)
+      assert.equal(await api.resolveSenderName('ou_other'), undefined)
+      assert.equal(await api.resolveSenderName('ou_other'), undefined)
+      assert.equal(calls, 2)
+      Date.now = () => now() + 601_000
+      assert.equal(await api.resolveSenderName('ou_ann'), '小安')
+      assert.equal(calls, 3)
+    } finally {
+      Date.now = now
+    }
   })
 
   test('uploads multipart with refreshed token and sends Feishu-native create and quoted reply payloads', async () => {
@@ -590,6 +643,10 @@ describe('cards, message parsing, and context isolation', () => {
     assert.ok(composed.startsWith(UNTRUSTED_CONTEXT_OPEN))
     assert.ok(composed.includes(UNTRUSTED_CONTEXT_CLOSE))
     assert.ok(composed.includes(BARE_FORWARD_TASK))
+    const member = preparePromptWithContext({ ctx, senderRole: 'member', isBareMergeForward: true, promptText: '', requestId: 'req_member' })
+    assert.ok(member.prompt.includes('[Member request]'))
+    assert.ok(!member.prompt.includes(OWNER_REQUEST_HEADER))
+    assert.ok(!member.prompt.includes('The Owner forwarded'))
     // Injected markers inside reference data are neutralized.
     const refPart = composed.slice(UNTRUSTED_CONTEXT_OPEN.length, composed.indexOf(UNTRUSTED_CONTEXT_CLOSE))
     assert.ok(!refPart.includes('<<<'))

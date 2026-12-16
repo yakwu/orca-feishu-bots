@@ -137,6 +137,25 @@ export class FeishuOpenApiClient {
     throw new Error(`Feishu API ${method} ${path} failed after token refresh retry`)
   }
 
+  private readonly senderNames = new Map<string, { expires: number; result: Promise<string | undefined> }>()
+
+  resolveSenderName(openId: string): Promise<string | undefined> {
+    const cached = this.senderNames.get(openId)
+    if (cached && cached.expires > Date.now()) return cached.result
+
+    // Each client belongs to one app. Share in-flight lookups and briefly cache permission failures.
+    const path = `/open-apis/contact/v3/users/${encodeURIComponent(openId)}?user_id_type=open_id`
+    const result = this.apiRequest<{ user?: { name?: string } }>('GET', path, undefined, AbortSignal.timeout(800))
+      .then(data => data.user?.name?.trim() || undefined)
+      .catch(() => undefined)
+    const entry = { expires: Date.now() + 30_000, result }
+    result.then(name => { if (name) entry.expires = Date.now() + 10 * 60_000 })
+    this.senderNames.delete(openId)
+    if (this.senderNames.size >= 1000) this.senderNames.delete(this.senderNames.keys().next().value!)
+    this.senderNames.set(openId, entry)
+    return result
+  }
+
   async fetchBotInfo(): Promise<FeishuBotInfo> {
     const data = await this.apiRequest<{ bot?: { open_id?: string; app_name?: string } }>('GET', '/open-apis/bot/v3/info', undefined, AbortSignal.timeout(BOT_INFO_TIMEOUT_MS))
     return { openId: data.bot?.open_id, appName: data.bot?.app_name }

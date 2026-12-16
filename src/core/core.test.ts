@@ -17,7 +17,7 @@ import { DEFAULT_GLOBAL_SETTINGS, type BotConnectionSnapshot } from '../types'
 import { FeishuOpenApiClient } from '../feishu/openapi'
 import { parseAttachments, uploadAttachments } from './attachments'
 import { BotManager, type SecretStore } from './bot-manager'
-import { PAIRING_MAX_ATTEMPTS, PAIRING_TTL_MS } from './guard'
+import { evaluateIncomingMessage, PAIRING_MAX_ATTEMPTS, PAIRING_TTL_MS, type GuardContext } from './guard'
 import { makeTokenCounts, PRICING_TABLE_VERSION } from './pricing'
 import {
   AUTOMATION_PROMPT,
@@ -196,6 +196,33 @@ function makeMsg(overrides: Partial<FeishuIncomingMessage> = {}): FeishuIncoming
     ...overrides
   }
 }
+
+test('group membership never grants DM, local command, unpaired, or mention-free access', () => {
+  const route = { name: 'Coder', isDefault: true, webhookUrl: 'https://hooks.local' }
+  const ctx: GuardContext = {
+    appId: 'cli_test', now: 1000, ownerState: { ownerOpenId: 'ou_owner' }, allowedChatIds: ['oc_group'],
+    botOpenId: 'ou_bot', defaultRoute: route, routes: [route], allowGroupPrefixWithoutMention: true
+  }
+  const msg = makeMsg({ chatType: 'group', chatId: 'oc_group', senderOpenId: 'ou_ann',
+    mentions: [{ key: '@bot', openId: 'ou_bot', name: 'Coder' }], text: '@bot hi' })
+  const check = (overrides: Partial<FeishuIncomingMessage> = {}) => evaluateIncomingMessage({ ...msg, ...overrides }, ctx).action
+  assert.equal(check(), 'reply_only')
+  ctx.groupTriggerPolicy = 'allowed-members'
+  ctx.allowedMemberOpenIds = 'ou_bob,ou_ann'
+  assert.equal(check(), 'dispatch')
+  assert.equal(check({ senderOpenId: 'ou_an' }), 'reply_only')
+  assert.equal(check({ senderOpenId: 'ou_owner' }), 'dispatch')
+  ctx.groupTriggerPolicy = 'all-members'
+  assert.equal(check({ senderOpenId: 'ou_other' }), 'dispatch')
+  assert.equal(check({ senderOpenId: '' }), 'reply_only')
+  assert.equal(check({ chatType: 'p2p' }), 'reply_only')
+  assert.equal(check({ chatId: 'oc_outside' }), 'ignore')
+  assert.equal(check({ text: '@bot /cancel' }), 'reply_only')
+  assert.equal(check({ text: '/Coder hi', mentions: [] }), 'ignore')
+  assert.equal(check({ senderType: 'app' }), 'ignore')
+  ctx.ownerState = {}
+  assert.equal(check(), 'reply_only')
+})
 
 describe('BoundedCollection & BridgeStore storage quota', () => {
   test('pages oversized collections across keys and reloads cleanly', async () => {
@@ -1810,7 +1837,8 @@ describe('v0.2.3 regressions: strict JSON storage writes, saveRequest rollback, 
     assert.equal(dmRes.handled, true)
     assert.equal(dmRes.reason, 'dispatched')
     assert.equal(dispatched.length, 1)
-    assert.equal(dispatched[0].text, 'hello strict storage')
+    assert.equal(dispatched[0].sender_role, 'owner')
+    assert.equal(dispatched[0].text, `发送人（Owner）："${dispatched[0].sender_name}"\nhello strict storage`)
 
     // 5. Completing the request also persists without undefined deliveryError/errorMessage fields
     const done = await manager.handleBotComplete({ requestId: dmRes.requestId!, answer: 'all good' })

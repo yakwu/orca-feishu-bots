@@ -1,8 +1,9 @@
 // Security guard: Owner pairing (6-digit code / prebound creator / cross-bot union_id reuse),
 // paired `/pair` interception, group allowlist & mention/prefix rules, and notify boundary re-checks.
 import { createHash, randomInt } from 'node:crypto'
+import { parseAllowedChatIds, validMemberIds } from './allowlist'
 import type { FeishuIncomingMessage } from '../feishu/types'
-import type { BotRouteEntry, ConversationBinding, FeishuChatType, OwnerPairingState, PendingPairingCode } from '../types'
+import type { BotCoreFields, BotRouteEntry, ConversationBinding, FeishuChatType, OwnerPairingState, PendingPairingCode } from '../types'
 
 export const PAIRING_TTL_MS = 10 * 60 * 1000
 export const PAIRING_MAX_ATTEMPTS = 5
@@ -15,8 +16,7 @@ export const generatePairingCode = (now: number): PendingPairingCode => ({
   maxAttempts: PAIRING_MAX_ATTEMPTS
 })
 
-export const parseAllowedChatIds = (raw: string): string[] =>
-  Array.from(new Set(raw.split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean)))
+export { parseAllowedChatIds }
 
 export function stripLeadingMentions(text: string): string {
   let out = text.trim()
@@ -112,7 +112,23 @@ export type GuardDecision =
     }
   | { action: 'ignore'; reason: 'non_user_sender' | 'group_not_allowed' | 'group_missing_mention_or_prefix' }
 
-export interface GuardContext {
+type MemberPolicy = Partial<Pick<BotCoreFields, 'groupTriggerPolicy' | 'allowedMemberOpenIds' | 'groupReplyMode'>>
+
+export function normalizeMemberIds(raw: unknown): string {
+  if (raw === undefined) return ''
+  if (typeof raw !== 'string') throw new Error('allowedMemberOpenIds 必须是字符串')
+  const ids = parseAllowedChatIds(raw)
+  if (!validMemberIds(ids)) throw new Error('成员 open_id（allowedMemberOpenIds）格式无效，请填写 ou_ 开头的 ID。')
+  return ids.join('\n')
+}
+
+export function permitsGroupMember(policy: MemberPolicy, openId: string): boolean {
+  if (!openId.trim() || policy.groupReplyMode === 'owner-dm') return false
+  return policy.groupTriggerPolicy === 'all-members' ||
+    (policy.groupTriggerPolicy === 'allowed-members' && parseAllowedChatIds(policy.allowedMemberOpenIds ?? '').includes(openId))
+}
+
+export interface GuardContext extends MemberPolicy {
   ownerState: OwnerPairingState
   allowedChatIds: readonly string[]
   defaultRoute: BotRouteEntry
@@ -223,8 +239,8 @@ export function evaluateIncomingMessage(msg: FeishuIncomingMessage, ctx: GuardCo
   const route = match.matched ? match.route : defaultRoute
   const isOwner = Boolean(ownerState.ownerOpenId) && msg.senderOpenId === ownerState.ownerOpenId
   if (!mentioned && (!ctx.allowGroupPrefixWithoutMention || !isOwner)) return { action: 'ignore', reason: 'group_missing_mention_or_prefix' }
-  if (!isOwner) {
-    return { action: 'reply_only', reason: 'unauthorized_sender', replyText: `仅已配对的本机 Owner 可在白名单群内唤醒 Orca Bot (${route.name})。` }
+  if (!isOwner && (!ownerState.ownerOpenId || localCmd || !permitsGroupMember(ctx, msg.senderOpenId))) {
+    return { action: 'reply_only', reason: 'unauthorized_sender', replyText: localCmd ? '仅 Owner 可使用本地命令。' : '你没有在此群唤醒该机器人的权限。' }
   }
   if (localCmd) return { action: 'local_command', command: localCmd, replyInThreadPreferred: Boolean(msg.threadId) }
   if (!match.prompt) {

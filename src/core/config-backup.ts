@@ -14,7 +14,7 @@ import {
   type GroupReplyMode,
   type OwnerPairingState
 } from '../types'
-import { parseAllowedChatIds } from './guard'
+import { normalizeMemberIds, parseAllowedChatIds } from './guard'
 import { parseExtraBotRoutes, VALID_BOT_NAME_RE } from './routes'
 import { isPlainObject } from './utils'
 
@@ -83,6 +83,8 @@ export function buildConfigBackup(
         ...(bot.fastWebhookUrl?.trim() ? { fastWebhookUrl: bot.fastWebhookUrl.trim() } : {}),
         botRoutes: parseExtraBotRoutes(bot.botRoutes).map(({ name, webhookUrl }) => ({ name, webhookUrl })),
         allowedGroups: parseAllowedChatIds(bot.allowedChatIds),
+        groupTriggerPolicy: bot.groupTriggerPolicy ?? 'owner-only',
+        allowedMemberOpenIds: bot.allowedMemberOpenIds ?? '',
         allowGroupPrefixWithoutMention: Boolean(bot.allowGroupPrefixWithoutMention),
         groupReplyMode: bot.groupReplyMode === 'owner-dm' ? 'owner-dm' : 'in-place',
         sessionMode: bot.sessionMode === 'new' ? 'new' : DEFAULT_SESSION_MODE,
@@ -219,6 +221,11 @@ export function parseAndValidateConfigBackup(rawJson: string): ValidatedConfigBa
       )
     )).join('\n')
 
+    const groupTriggerPolicy = rawBot.groupTriggerPolicy ?? 'owner-only'
+    if (groupTriggerPolicy !== 'owner-only' && groupTriggerPolicy !== 'allowed-members' && groupTriggerPolicy !== 'all-members') {
+      throw new Error(`${p}的 groupTriggerPolicy 无效`)
+    }
+    const members = normalizeMemberIds(rawBot.allowedMemberOpenIds)
     const mode = rawBot.groupReplyMode
     if (mode !== undefined && mode !== 'in-place' && mode !== 'owner-dm') {
       throw new Error(`${p}的 groupReplyMode 仅支持 in-place 或 owner-dm`)
@@ -235,7 +242,7 @@ export function parseAndValidateConfigBackup(rawJson: string): ValidatedConfigBa
       targetBot: reqStr(rawBot.targetBot, `${p}缺少有效的 targetBot`, `${p}的 targetBot 格式无效`, MAX_NAME_LEN, VALID_BOT_NAME_RE),
       webhookUrl: httpUrl(rawBot.webhookUrl, `${p}的 webhookUrl`, false),
       ...(fastWebhookUrl ? { fastWebhookUrl } : {}),
-      botRoutes, allowedChatIds,
+      botRoutes, allowedChatIds, groupTriggerPolicy, allowedMemberOpenIds: members,
       allowGroupPrefixWithoutMention: optBool(rawBot.allowGroupPrefixWithoutMention, `${p}的 allowGroupPrefixWithoutMention`, false),
       groupReplyMode: (mode ?? 'in-place') as GroupReplyMode,
       sessionMode: (sessionMode ?? DEFAULT_SESSION_MODE) as BotSessionMode,

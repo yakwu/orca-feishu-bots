@@ -1,7 +1,7 @@
 // Conversation drill-down: Feishu turns of one conversation, relay hops, and on-demand read-only local Orca session context.
 import { Badge, Box, Button, read, RelativeTime, Row, Spinner, Stack, Text } from 'orca'
 import { formatCostUsd, formatTokenCount } from '../core/pricing'
-import type { BridgeSnapshot, RequestSummary } from '../types'
+import { senderRoleLabel, type BridgeSnapshot, type RequestSummary } from '../types'
 import { formatRelayTotals, relayTotalsByRoot, requestBadge, RequestUsageDetails, sceneLabel } from './request-feed'
 import {
   conversationDetailAtom,
@@ -23,7 +23,7 @@ function turnCard(req: RequestSummary, current: boolean) {
         <Row justify="between" align="center" gap="xs">
           <Row gap="xs" align="center" wrap>
             <Badge tone={badge.tone}>{badge.label}</Badge>
-            <Text size="xs" weight="semibold">{req.kind === 'notify' ? req.botName : req.senderName}</Text>
+            <Text size="xs" weight="semibold" truncate>{req.kind === 'notify' ? req.botName : `${req.senderName} · ${senderRoleLabel(req.senderRole)}`}</Text>
             <Text size="xs" muted>{sceneLabel(req)}</Text>
           </Row>
           <Text size="xs" muted><RelativeTime at={req.createdAt} format="short" /></Text>

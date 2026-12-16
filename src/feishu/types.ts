@@ -78,6 +78,7 @@ export function explicitlyRejected(err: unknown): boolean {
 }
 
 export interface FeishuClient {
+  resolveSenderName?(openId: string): Promise<string | undefined>
   uploadMedia?(type: 'image' | 'file', name: string, data: Uint8Array<ArrayBuffer>, check?: () => void): Promise<string>
   sendMedia?(message: MediaMessage, check?: () => void): Promise<FeishuReplyResult>
   start(onMessage: FeishuMessageHandler, onStatus?: FeishuStatusHandler): Promise<void>

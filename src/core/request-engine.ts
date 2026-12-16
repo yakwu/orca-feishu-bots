@@ -9,6 +9,7 @@ import type { FeishuClient, FeishuIncomingMessage, FeishuReplyResult } from '../
 import {
   DEFAULT_SESSION_MODE,
   maskFeishuId,
+  senderRoleLabel,
   type BotConnectionSnapshot,
   type BotProfile,
   type BridgeRequestRecord,
@@ -41,6 +42,11 @@ import { displaySenderName, offlineStatus } from './snapshot'
 import type { BridgeStore } from './store'
 import { createKeyedSerialQueue, errText, unrefTimer } from './utils'
 import type { BotDispatcher } from './webhook'
+
+function senderContext(record: BridgeRequestRecord, body: string) {
+  const name = displaySenderName(record.senderName).replace(/\s+/g, ' ')
+  return `发送人（${senderRoleLabel(record.senderRole)}）：${JSON.stringify(name)}\n${body}`
+}
 
 const TIMEOUT_RETRY_MS = 30_000, PREPARING_TIMEOUT_RETRY_MS = 5_000, LAZY_BOT_INFO_WAIT_MS = 1_500
 export const MAX_LAZY_CONTEXTS = 200
@@ -186,6 +192,7 @@ export class RequestEngine {
       const ownerState = this.env.store.getOwnerState(botId)
       const decision = evaluateIncomingMessage(msg, {
         ownerState, allowedChatIds, defaultRoute, routes, botOpenId: conn.botOpenId,
+        groupTriggerPolicy: bot.groupTriggerPolicy, allowedMemberOpenIds: bot.allowedMemberOpenIds, groupReplyMode: bot.groupReplyMode,
         allowGroupPrefixWithoutMention: bot.allowGroupPrefixWithoutMention, appId: bot.appId, now: currentNow
       })
       if (decision.action === 'ignore' || this.env.store.hasMessageId(botId, msg.messageId) || this.env.store.hasRequestForMessage(botId, msg.messageId)) {
@@ -277,6 +284,7 @@ export class RequestEngine {
       chatId: msg.chatId, chatType: msg.chatType, threadId: msg.threadId, rootId: msg.rootId, messageId: msg.messageId
     })
     const ownerDm = ownerDmTargetFor(msg, bot.groupReplyMode, ownerState)
+    const isOwner = msg.senderOpenId === ownerState.ownerOpenId
     return {
       conv, timeoutMs,
       record: {
@@ -286,7 +294,9 @@ export class RequestEngine {
         ...(msg.parentId !== undefined ? { parentId: msg.parentId } : {}),
         ...(msg.threadId !== undefined ? { threadId: msg.threadId } : {}),
         conversationKey: conv.conversationKey, senderOpenId: msg.senderOpenId,
-        senderName: msg.senderName?.trim() || ownerState.ownerName || 'Owner', rawText: msg.text,
+        senderRole: isOwner ? 'owner' as const : 'member' as const,
+        pairedOwnerOpenId: ownerState.ownerOpenId,
+        senderName: msg.senderName?.trim() || (isOwner && ownerState.ownerName?.trim()) || maskFeishuId(msg.senderOpenId)!, rawText: msg.text,
         promptText: decision.promptText, targetBot: decision.targetBot, status: 'received' as const,
         ...(ownerDm !== undefined ? { ownerDm } : {}), progressHistory: [],
         createdAt: currentNow, updatedAt: currentNow, deadlineAt: currentNow + CONTEXT_LIMITS.timeoutMs + timeoutMs
@@ -312,6 +322,7 @@ export class RequestEngine {
 
     let promptForBot = decision.promptText
     if (client) {
+      const lookup = msg.senderName?.trim() ? undefined : client.resolveSenderName?.(msg.senderOpenId).catch(() => undefined)
       await this.withRequestLock(requestId, async () => {
         if (this.isSettled(requestId)) return
         const card = buildRecordCard(record, bot, { stage: 'received' })
@@ -339,11 +350,17 @@ export class RequestEngine {
       const prepared = preparePromptWithContext({
         promptText: decision.promptText,
         ctx: context,
+        senderRole: record.senderRole,
         isBareMergeForward: msg.messageType === 'merge_forward',
         requestId
       })
       promptForBot = prepared.prompt
       if (prepared.lazyContext) this.storeLazyContext(requestId, prepared.lazyContext)
+      const senderName = await lookup
+      if (senderName) {
+        record.senderName = senderName
+        await this.env.store.updateRequest(requestId, cur => ({ ...cur, senderName }))
+      }
     }
 
     if (await this.withRequestLock(requestId, async () => this.isSettled(requestId))) {
@@ -359,12 +376,13 @@ export class RequestEngine {
       record,
       sourceBot: bot,
       sourceOwnerState: this.env.store.getOwnerState(bot.id),
-      promptBody: promptForBot,
+      promptBody: senderContext(record, promptForBot),
       settings: this.env.getSettings(),
       env: this.relayLookupEnv()
     })
     const dispatchRes = await this.env.dispatcher.dispatch({
       target_bot: targetBot, chat_type: msg.chatType, sender_name: displaySenderName(record.senderName),
+      sender_role: record.senderRole,
       thread_id: msg.threadId, message_id: msg.messageId, received_at: new Date(currentNow).toISOString(),
       ...(withRelay.relay ? { relay: withRelay.relay } : {}),
       conversation_key: record.conversationKey, request_id: requestId, text: withRelay.text
@@ -530,6 +548,7 @@ export class RequestEngine {
         conversationKey: conv.conversationKey,
         senderOpenId: targetOwnerState.ownerOpenId!,
         senderName: displaySenderName(sourceRecord.senderName),
+        senderRole: sourceRecord.senderRole ?? 'owner',
         rawText: handoffSummary,
         promptText: handoffSummary,
         targetBot: targetRouteName,
@@ -687,7 +706,7 @@ export class RequestEngine {
         record: relayRecord,
         sourceBot: targetBot,
         sourceOwnerState: targetOwnerState,
-        promptBody,
+        promptBody: senderContext(relayRecord, promptBody),
         settings: this.env.getSettings(),
         env: this.relayLookupEnv()
       })
@@ -697,6 +716,7 @@ export class RequestEngine {
           target_bot: targetRouteName,
           chat_type: 'group',
           sender_name: displaySenderName(relayRecord.senderName),
+          sender_role: relayRecord.senderRole,
           thread_id: sentReply.threadId ?? relayRecord.threadId,
           message_id: anchorMessageId,
           received_at: new Date(currentNow).toISOString(),

@@ -178,6 +178,47 @@ describe('Feishu Bots declarative panel (MECE 2-Tab + iOS Push/Pop IA)', () => {
     assert.deepEqual(panel.refusals, [])
   })
 
+  for (const mode of ['owner-only', 'all-members', 'owner-dm'] as const) {
+    test('preserves saved members when an invalid draft is hidden by ' + mode, async () => {
+      const bot = { ...SAMPLE_BOT, groupTriggerPolicy: 'allowed-members' as const, allowedMemberOpenIds: 'ou_saved' }
+      const updates: UpdateBotInput[] = []
+      const host = mockHost({
+        requests: {
+          ...createMockDraftHandlers().requests,
+          'bridge.getSnapshot': () => makeSnapshot({ bots: [bot] }),
+          'bot.update': input => {
+            updates.push(input)
+            return makeSnapshot({ bots: [{
+              ...bot,
+              groupReplyMode: input.groupReplyMode ?? bot.groupReplyMode,
+              groupTriggerPolicy: input.groupTriggerPolicy ?? bot.groupTriggerPolicy,
+              allowedMemberOpenIds: input.allowedMemberOpenIds ?? bot.allowedMemberOpenIds
+            }] })
+          }
+        }
+      })
+      panel = await mount(panelModule, { host })
+      await panel.press({ type: 'ListItem', label: 'Coder' })
+      await panel.press({ role: 'button', text: '编辑' })
+      await panel.toggle({ label: '高级选项（群策略・会话模式・快路由）' })
+      const field = { label: '成员 open_id（逗号或换行分隔）' }
+      assert.equal(panel.find(field)?.props.value, 'ou_saved')
+      await panel.type(field, 'ou_anna,invalid', { replace: true })
+      await panel.select({ label: mode === 'owner-dm' ? '群聊回复模式' : '白名单群触发权限' }, mode)
+      assert.equal(panel.find(field), null)
+      await panel.press({ role: 'button', text: '保存' })
+      assert.ok(panel.find({ role: 'button', text: '编辑' }))
+      assert.equal(updates.length, 1)
+      assert.equal(updates[0].allowedMemberOpenIds, undefined)
+      assert.equal(mode === 'owner-dm' ? updates[0].groupReplyMode : updates[0].groupTriggerPolicy, mode)
+      await panel.press({ role: 'button', text: '编辑' })
+      if (!panel.find({ label: '群聊回复模式' })) await panel.toggle({ label: '高级选项（群策略・会话模式・快路由）' })
+      if (mode === 'owner-dm') await panel.select({ label: '群聊回复模式' }, 'in-place')
+      else await panel.select({ label: '白名单群触发权限' }, 'allowed-members')
+      assert.equal(panel.find(field)?.props.value, 'ou_saved')
+    })
+  }
+
   test('enforces MECE 2-Tab root, max-1 status on BotList without App ID clutter, and layered Push/Pop detail & edit', async () => {
     let snap = makeSnapshot({
       bots: [SAMPLE_BOT],

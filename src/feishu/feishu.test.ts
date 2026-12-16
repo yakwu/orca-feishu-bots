@@ -273,6 +273,30 @@ describe('FeishuWsClient long connection, ACK & reconnect', () => {
     tracker.stop()
   })
 
+  test('sender lookup falls back on deadline and network exceptions', async () => {
+    let aborted = false
+    let calls = 0
+    const api = new FeishuOpenApiClient({
+      appId: 'mock', appSecret: 'mock', domain: 'https://feishu.invalid',
+      fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).includes('tenant_access_token')) return Response.json({ code: 0, tenant_access_token: 'token' })
+        calls++
+        if (calls > 1) throw new Error('network failure')
+        const signal = init!.signal!
+        return new Promise<Response>((_, reject) => {
+          signal.addEventListener('abort', () => {
+            aborted = true
+            reject(signal.reason)
+          }, { once: true })
+        })
+      }) as typeof fetch
+    })
+    assert.equal(await api.resolveSenderName('ou_slow'), undefined)
+    assert.equal(aborted, true)
+    assert.equal(await api.resolveSenderName('ou_error'), undefined)
+    assert.equal(calls, 2)
+  })
+
   test('sender lookup deduplicates concurrent reads, expires and briefly caches missing permissions', async () => {
     let calls = 0
     const api = new FeishuOpenApiClient({

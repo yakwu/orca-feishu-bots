@@ -1,6 +1,7 @@
 // Panel state atoms, iOS Push/Pop navigation stack, unified draft sync, and Worker RPC actions. Zero Node built-ins.
 import { atom, files, plugin, read, set, shell, update, type PanelContext } from 'orca'
 import { lookupKnownWebhookBot } from '../core/routes'
+import { parseAllowedChatIds, validMemberIds } from '../core/allowlist'
 import { createSerialQueue, errText } from '../core/utils'
 import '../protocol'
 import {
@@ -781,6 +782,8 @@ export async function runClearHistory(): Promise<void> {
 
 export async function submitUpdateBot(botId: string): Promise<void> {
   const d = read(draftsAtom).edit
+  const membersVisible = d.groupReplyMode !== 'owner-dm' && d.groupTriggerPolicy === 'allowed-members'
+  const submitMembers = membersVisible || validMemberIds(parseAllowedChatIds(d.allowedMemberOpenIds ?? ''))
   const existing = read(snapshotAtom)?.bots.find((b) => b.id === botId)
   const targetBot = d.targetBot.trim()
   const targetChanged = Boolean(existing && targetBot && targetBot.toLowerCase() !== existing.targetBot.trim().toLowerCase())
@@ -797,7 +800,8 @@ export async function submitUpdateBot(botId: string): Promise<void> {
         ...(d.clearFastWebhook ? { fastWebhookUrl: '' } : d.fastWebhookUrl?.trim() ? { fastWebhookUrl: d.fastWebhookUrl.trim() } : {}),
         ...(d.clearBotRoutes ? { botRoutes: '' } : d.botRoutes.trim() ? { botRoutes: d.botRoutes.trim() } : {}),
         allowedChatIds: d.allowedChatIds, allowGroupPrefixWithoutMention: d.allowGroupPrefixWithoutMention,
-        groupTriggerPolicy: d.groupTriggerPolicy, allowedMemberOpenIds: d.allowedMemberOpenIds,
+        groupTriggerPolicy: d.groupTriggerPolicy,
+        ...(submitMembers ? { allowedMemberOpenIds: d.allowedMemberOpenIds } : {}),
         groupReplyMode: d.groupReplyMode, sessionMode: d.sessionMode ?? DEFAULT_SESSION_MODE, autoConnect: d.autoConnect
       }),
     '已保存配置',

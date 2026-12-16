@@ -1,6 +1,7 @@
 // Security guard: Owner pairing (6-digit code / prebound creator / cross-bot union_id reuse),
 // paired `/pair` interception, group allowlist & mention/prefix rules, and notify boundary re-checks.
 import { createHash, randomInt } from 'node:crypto'
+import { parseAllowedChatIds, validMemberIds } from './allowlist'
 import type { FeishuIncomingMessage } from '../feishu/types'
 import type { BotCoreFields, BotRouteEntry, ConversationBinding, FeishuChatType, OwnerPairingState, PendingPairingCode } from '../types'
 
@@ -15,8 +16,7 @@ export const generatePairingCode = (now: number): PendingPairingCode => ({
   maxAttempts: PAIRING_MAX_ATTEMPTS
 })
 
-export const parseAllowedChatIds = (raw: string): string[] =>
-  Array.from(new Set(raw.split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean)))
+export { parseAllowedChatIds }
 
 export function stripLeadingMentions(text: string): string {
   let out = text.trim()
@@ -118,7 +118,7 @@ export function normalizeMemberIds(raw: unknown): string {
   if (raw === undefined) return ''
   if (typeof raw !== 'string') throw new Error('allowedMemberOpenIds 必须是字符串')
   const ids = parseAllowedChatIds(raw)
-  if (ids.some(id => !/^ou_[\w-]{1,125}$/.test(id))) throw new Error('成员 open_id（allowedMemberOpenIds）格式无效，请填写 ou_ 开头的 ID。')
+  if (!validMemberIds(ids)) throw new Error('成员 open_id（allowedMemberOpenIds）格式无效，请填写 ou_ 开头的 ID。')
   return ids.join('\n')
 }
 

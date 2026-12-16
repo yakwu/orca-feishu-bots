@@ -3,7 +3,7 @@ import { createServer, type HttpUpgradeSocket } from 'node:http'
 import { gunzipSync } from 'node:zlib'
 import { afterEach, assert, beforeEach, describe, test } from 'orca/testing'
 import { setLanguage } from '../i18n'
-import { buildChatAppLink, buildLocalCommandCard, buildNotifyCard, buildStageCard, jsonByteLength, MAX_CARD_BYTES } from './cards'
+import { buildChatAppLink, buildLocalCommandCard, buildNoticeCard, buildNotifyCard, buildStageCard, jsonByteLength, MAX_CARD_BYTES } from './cards'
 import {
   BARE_FORWARD_TASK,
   buildMessageContext,
@@ -567,6 +567,45 @@ describe('AppRegistrationClient one-click OAuth 2.0 Device Grant', () => {
 })
 
 describe('cards, message parsing, and context isolation', () => {
+  function summary(card: Record<string, unknown>) {
+    return (card.config as { summary: { content: string } }).summary.content
+  }
+
+  const request = { botName: 'Coder', requestId: 'req_1', promptPreview: '查询 **状态**' }
+
+  test('话题摘要清理 Markdown，保留链接文字、图片说明和代码内容', () => {
+    const finalAnswer = [
+      '# **结果**', '> - [文档](https://example.com/a(b))   ![图示](image.png)',
+      '1. *完成*\t_检查_  __成功__', '', '`request_id`', '```ts', 'const x = 1', '```'
+    ].join('\n')
+    const card = buildStageCard({ ...request, stage: 'completed', finalAnswer })
+    assert.equal(summary(card), '结果 文档 图示 完成 检查 成功 request_id const x = 1')
+  })
+
+  test('话题摘要按 Unicode 码点限制为 120 字，保留边界处的完整 emoji', () => {
+    const prefix = '中A'.repeat(59) + '😀'
+    const completed = (finalAnswer: string) => summary(buildStageCard({ ...request, stage: 'completed', finalAnswer }))
+    assert.equal(completed(prefix + '好'), prefix + '好')
+    assert.equal(completed(prefix + '好啊'), prefix + '…')
+  })
+
+  test('话题摘要展示当前阶段的有效正文，空回复回退到标题', () => {
+    setLanguage('zh-CN')
+    const progressHistory = [{ at: 1, text: '开始' }, { at: 2, stage: '检查', text: '**已通过**' }, { at: 3, text: ' ' }]
+    assert.equal(summary(buildStageCard({ ...request, stage: 'received' })), '查询 状态')
+    assert.equal(summary(buildStageCard({ ...request, stage: 'processing', progressHistory })), '已通过')
+    for (const stage of ['failed', 'timeout'] as const) {
+      assert.equal(summary(buildStageCard({ ...request, stage, errorMessage: '连接 `API` 失败' })), '连接 API 失败')
+    }
+    assert.match(summary(buildStageCard({ ...request, stage: 'stopped' })), /^已停止回复/)
+    for (const inlineKeys of [[], ['img_1']]) {
+      assert.equal(summary(buildStageCard({ ...request, stage: 'completed', finalAnswer: ' ', inlineKeys })), 'Coder · 处理完成')
+    }
+    assert.equal(summary(buildLocalCommandCard({ botName: 'Bot', title: '帮助', markdown: '# 命令' })), '命令')
+    assert.equal(summary(buildNoticeCard('**提示**', { chatId: 'oc_1', domain: 'feishu.cn' })), '提示')
+    assert.equal(summary(buildNotifyCard({ botName: 'Bot', notifyId: 'n_1', text: '> 推送' })), '推送')
+  })
+
   test('switches card labels while preserving user content and literal placeholders', () => {
     const input = { stage: 'received' as const, botName: 'Bot {1}', requestId: 'req_1', promptPreview: '任务 $& {0}' }
     setLanguage('en')

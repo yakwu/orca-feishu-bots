@@ -938,12 +938,15 @@ describe('BotManager: pairing, cross-bot union_id reuse, group modes, timeout la
     assert.equal(late2.ok, false)
     assert.equal(late2.code, 'already_settled')
 
-    // Notify succeeds while group is in allowlist (quoted reply in-place, replyInThread: false).
+    // 普通群聊主动推送直接发送到原群，避免引用绑定消息。
     const client = clients.get(bot.id)!
+    const repliesBeforeNotify = client.replies.length
     const ntfOk = await manager.handleBotNotify({ conversationKey: convKey, text: 'Async update' })
     assert.equal(ntfOk.ok, true)
     assert.equal(ntfOk.delivery, 'new_message')
-    assert.equal(client.replies[client.replies.length - 1].replyInThread, false)
+    assert.equal(client.replies.length, repliesBeforeNotify)
+    assert.deepEqual(client.sentCards.at(-1)?.target, { receiveIdType: 'chat_id', receiveId: 'oc_grp_ok' })
+    assert.ok(JSON.stringify(client.sentCards.at(-1)?.card).includes(ntfOk.notify_id!))
 
     // Remove group from allowlist -> notify must be rejected with forbidden!
     await manager.updateBot({ botId: bot.id, allowedChatIds: '' })

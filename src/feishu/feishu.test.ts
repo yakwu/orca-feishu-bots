@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { createServer, type HttpUpgradeSocket } from 'node:http'
 import { gunzipSync } from 'node:zlib'
 import { assert, describe, test } from 'orca/testing'
-import { buildChatAppLink, buildNotifyCard, buildStageCard, jsonByteLength, MAX_CARD_BYTES } from './cards'
+import { buildChatAppLink, buildLocalCommandCard, buildNotifyCard, buildStageCard, jsonByteLength, MAX_CARD_BYTES } from './cards'
 import {
   BARE_FORWARD_TASK,
   buildMessageContext,
@@ -458,6 +458,38 @@ describe('AppRegistrationClient one-click OAuth 2.0 Device Grant', () => {
 })
 
 describe('cards, message parsing, and context isolation', () => {
+  test('卡片默认折叠排查信息，正文和状态标题保持可见', () => {
+    function checkDetails(card: Record<string, unknown>, expected: string[]) {
+      assert.equal(card.schema, '2.0')
+      const header = card.header as { title: { content: string }; padding: string }
+      assert.ok(header.title.content.startsWith('Coder · '))
+      assert.equal(header.padding, '8px 12px 8px 12px')
+      const { elements } = card.body as { elements: Array<{ tag: string }> }
+      assert.deepEqual(elements.map(el => el.tag), ['markdown', 'collapsible_panel'])
+      const panel = elements[1] as {
+        tag: string
+        expanded: boolean
+        header: { title: { content: string } }
+        elements: { content: string }[]
+      }
+      assert.equal(panel.expanded, false)
+      assert.equal(panel.header.title.content, '详情')
+      for (const field of ['Bot：Coder', ...expected]) {
+        assert.ok(panel.elements[0].content.includes(field))
+        assert.ok(!JSON.stringify(elements[0]).includes(field))
+      }
+    }
+
+    const botName = 'Coder'
+    const stages = [['received', 'QUEUED'], ['processing', 'WORKING'], ['completed', 'DONE'], ['failed', 'FAILED'], ['timeout', 'TIMEOUT']] as const
+    for (const [stage, status] of stages) {
+      const card = buildStageCard({ stage, botName, requestId: 'req_123', promptPreview: '任务', finalAnswer: '完成' })
+      checkDetails(card, ['Request：`req_123`', 'Status：' + status])
+    }
+    checkDetails(buildNotifyCard({ botName, notifyId: 'ntf_123', text: '通知' }), ['Notify：`ntf_123`', 'Status：NOTIFY'])
+    checkDetails(buildLocalCommandCard({ botName, title: '帮助', markdown: '命令' }), ['Local Command', '0 Token'])
+  })
+
   test('fits oversized cards under 28 KiB and builds owner-dm AppLink button', () => {
     const huge = '中'.repeat(15_000)
     const card = buildStageCard({

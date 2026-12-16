@@ -424,7 +424,12 @@ export async function deliverBotNotify(env: DeliveryEnv, input: NotifyInput): Pr
         source: ownerDm ? { chatId: binding.chatId, domain: bot.domain } : undefined })
       reply = ownerDm
         ? { ...(await sendOwnerDmCard(client, ownerDm, card, notifyId, env.log, check)), repliedInThread: false }
-        : await postNewCard(client, { chatId: binding.chatId, anchorMessageId, replyInThread }, card, notifyId, env.log, check)
+        : await postNewCard(client, {
+            chatId: binding.chatId,
+            // 仅话题内的通知卡需要回复锚点，普通群聊直接发送，避免引用历史消息。
+            anchorMessageId: replyInThread ? anchorMessageId : undefined,
+            replyInThread
+          }, card, notifyId, env.log, check)
     }
   } catch (err) { errorMessage = errText(err) }
 

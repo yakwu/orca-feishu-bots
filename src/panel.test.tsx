@@ -842,12 +842,15 @@ describe('Feishu Bots declarative panel (MECE 2-Tab + iOS Push/Pop IA)', () => {
     await panel.press({ role: 'button', text: '生成飞书创建链接' })
     assert.equal(regPayloads.length, 1)
     assert.equal(regPayloads[0].reuseWebhookFromBot, '开发专家')
+    assert.equal(regPayloads[0].groupReplyMode, 'thread')
 
     await panel.press({ role: 'button', text: '手动接入' })
     await panel.type({ label: '机器人名称' }, 'CustomDev', { replace: true })
     await panel.type({ label: 'Feishu App ID' }, 'cli_custom_dev', { replace: true })
     await panel.type({ label: 'Feishu App Secret' }, 'sec_custom_dev', { replace: true })
     await panel.toggle({ label: '更多选项' })
+    assert.equal(panel.valueOf({ label: '群聊回复模式' }), 'thread')
+    await panel.select({ label: '群聊回复模式' }, 'in-place')
     await panel.type({ label: '自定义 Webhook URL（覆盖复用）' }, 'https://hooks.orca.local/manual-override', { replace: true })
     assert.equal(panel.find({ text: /已匹配「.*」保存的 Webhook URL/ }), null)
 
@@ -862,6 +865,7 @@ describe('Feishu Bots declarative panel (MECE 2-Tab + iOS Push/Pop IA)', () => {
     await panel.press({ role: 'button', text: '创建机器人' })
     assert.equal(createdPayloads.length, 1)
     assert.equal(createdPayloads[0].webhookUrl, 'https://hooks.orca.local/manual-override')
+    assert.equal(createdPayloads[0].groupReplyMode, 'in-place')
     assert.equal(createdPayloads[0].reuseWebhookFromBot, undefined)
     assert.deepEqual(panel.errors, [])
     assert.deepEqual(panel.warnings, [])

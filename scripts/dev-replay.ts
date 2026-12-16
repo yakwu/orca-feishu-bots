@@ -93,7 +93,7 @@ const tTotal = performance.now()
 await manager.initialize()
 const bot = await manager.createBot({
   name: 'ReplayBot', appId: 'cli_replay', appSecret: 'sec_replay', domain: 'https://open.feishu.cn',
-  targetBot: 'Coder', webhookUrl: 'http://127.0.0.1:9999/hook', allowedChatIds: 'oc_grp_1', groupReplyMode: 'in-place'
+  targetBot: 'Coder', webhookUrl: 'http://127.0.0.1:9999/hook', allowedChatIds: 'oc_grp_1'
 })
 const client = clients.get(bot.id)!
 const { code } = await manager.createPairingCode(bot.id)
@@ -108,15 +108,21 @@ await runScenario('1. 私聊问答 (progress + complete + DONE)', async () => {
   assert.ok(client.reactions.includes('DONE'))
 })
 
-await runScenario('2. 群 @bot 主消息流引用回复 (I-5)', async () => {
+const replayGroupMention = async (expectThread: boolean) => {
   const before = client.replies.length
   const res = await manager.handleIncomingMessage(bot.id, msg({
     chatId: 'oc_grp_1', chatType: 'group', text: '@_user_1 汇总今日进度',
     mentions: [{ key: '@_user_1', openId: 'ou_bot_cli_replay', name: 'ReplayBot' }]
   }))
   assert.equal(res.reason, 'dispatched')
-  assert.equal(client.replies[before].replyInThread, false)
+  assert.equal(client.replies[before].replyInThread, expectThread)
   assert.equal((await manager.handleBotComplete({ requestId: res.requestId!, answer: '今日进度 OK' })).ok, true)
+}
+
+await runScenario('2a. 群 @ 机器人默认以话题回复', () => replayGroupMention(true))
+await runScenario('2b. 显式切换为群内直接引用回复', async () => {
+  await manager.updateBot({ botId: bot.id, groupReplyMode: 'in-place' })
+  await replayGroupMention(false)
 })
 
 await runScenario('3. owner-dm 隐私隔离 + notify 不泄露 (CE-1)', async () => {

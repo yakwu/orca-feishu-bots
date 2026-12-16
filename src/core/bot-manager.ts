@@ -7,6 +7,7 @@ import type { FeishuClient, FeishuIncomingMessage } from '../feishu/types'
 import { FeishuWsClient } from '../feishu/ws-client'
 import type { AddBotRouteInput, CreateBotInput, RemoveBotRouteInput, UpdateBotInput } from '../protocol'
 import {
+  DEFAULT_GROUP_REPLY_MODE,
   DEFAULT_SESSION_MODE,
   FEISHU_OPEN_DOMAIN,
   isGroupReplyMode,
@@ -258,7 +259,7 @@ export class BotManager {
       groupTriggerPolicy: input.groupTriggerPolicy ?? 'owner-only',
       allowedMemberOpenIds: normalizeMemberIds(input.allowedMemberOpenIds),
       allowGroupPrefixWithoutMention: Boolean(input.allowGroupPrefixWithoutMention),
-      groupReplyMode: isGroupReplyMode(input.groupReplyMode) ? input.groupReplyMode : 'in-place',
+      groupReplyMode: isGroupReplyMode(input.groupReplyMode) ? input.groupReplyMode : DEFAULT_GROUP_REPLY_MODE,
       sessionMode: input.sessionMode === 'new' ? 'new' : DEFAULT_SESSION_MODE,
       autoConnect: input.autoConnect !== false
     }, this.now())

@@ -52,16 +52,11 @@ import {
   removeSecondaryRoute,
   resetEditDraft,
   submitAddSecondaryRoute,
+  GROUP_REPLY_OPTIONS,
   submitUpdateBot,
   updateEditDraft,
   updateRouteDraft
 } from './state'
-
-const GROUP_REPLY_OPTIONS = [
-  { value: 'in-place', get label() { return tr('Reply in group (default)', '群内直接引用回复（默认）') } },
-  { value: 'thread', get label() { return tr('Reply in thread', '以话题回复') } },
-  { value: 'owner-dm', get label() { return tr('DM the owner (private)', 'Owner 私聊回复（群内不留痕）') } }
-] as const
 
 const SESSION_MODE_OPTIONS = [
   { value: 'chat', get label() { return tr('Reuse session: --runs-in chat (default)', '热会话复用 --runs-in chat（默认）') } },

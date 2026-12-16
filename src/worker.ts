@@ -222,6 +222,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
           : await manager.createBot({
               name: name || targetBotName, appId: result.appId, appSecret: result.appSecret,
               domain, targetBot: targetBotName, webhookUrl: input?.webhookUrl?.trim() ?? '',
+              groupReplyMode: input?.groupReplyMode,
               ...(input?.reuseWebhookFromBot?.trim() ? { reuseWebhookFromBot: input.reuseWebhookFromBot.trim() } : {}),
               autoConnect: true
             }, { deferConnect: true })

@@ -2,13 +2,14 @@
 import { tr } from '../i18n'
 import { Badge, Button, Callout, Card, Collapsible, Heading, Input, read, RelativeTime, Row, Select, Spinner, Stack, Text } from 'orca'
 import { lookupKnownWebhookBot } from '../core/routes'
-import type { BotProfileSnapshot, KnownWebhookBotInfo, LocalOrcaBot, RegistrationSnapshot } from '../types'
+import { DEFAULT_GROUP_REPLY_MODE, type BotProfileSnapshot, type GroupReplyMode, type KnownWebhookBotInfo, type LocalOrcaBot, type RegistrationSnapshot } from '../types'
 import { DOMAIN_OPTIONS, OrcaBotPicker, WebhookField, WebhookReuseHint } from './orca-bot-picker'
 import {
   busyAtom,
   cancelAddFlow,
   cancelOneClickRegistration,
   draftsAtom,
+  GROUP_REPLY_OPTIONS,
   isAddDraftEmpty,
   openBotDetail,
   openExternalUrl,
@@ -137,8 +138,15 @@ export function AddBotForm(props: {
             />
             {willReuseWebhook && knownWebhook ? <WebhookReuseHint info={knownWebhook} /> : null}
 
-            <Collapsible title={tr('More options', '更多选项')} defaultOpen={Boolean(draft.webhookUrl.trim() || draft.copyOwnerFromBotId)}>
+            <Collapsible title={tr('More options', '更多选项')} defaultOpen={Boolean(draft.webhookUrl.trim() || draft.copyOwnerFromBotId || draft.groupReplyMode !== DEFAULT_GROUP_REPLY_MODE)}>
               <Stack gap="sm">
+                <Select
+                  label={tr('Group replies', '群聊回复模式')}
+                  value={draft.groupReplyMode ?? DEFAULT_GROUP_REPLY_MODE}
+                  options={GROUP_REPLY_OPTIONS}
+                  disabled={locked}
+                  onChange={(v) => updateAddDraft((d) => ({ ...d, groupReplyMode: v as GroupReplyMode }))}
+                />
                 <WebhookField
                   label={tr('Custom webhook URL (overrides saved URL)', '自定义 Webhook URL（覆盖复用）')}
                   value={draft.webhookUrl}

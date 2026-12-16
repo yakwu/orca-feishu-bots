@@ -3,6 +3,7 @@
 // incremental byte accounting, O(1) LRU eviction, and 80ms write-behind coalescing).
 import type { JsonValue } from 'orca/host'
 import { CARD_TEXT_LIMITS, truncateRunes } from '../feishu/cards'
+import { DEFAULT_GROUP_REPLY_MODE, isGroupReplyMode } from '../types'
 import type {
   BotProfile,
   BridgeRequestRecord,
@@ -308,7 +309,12 @@ export class BridgeStore {
 
     this.botsMap.clear()
     if (Array.isArray(rawBots)) {
-      for (const item of rawBots) if (isPlainObject(item) && typeof item.id === 'string' && item.id) this.botsMap.set(item.id, item as unknown as BotProfile)
+      for (const item of rawBots) {
+        if (!isPlainObject(item) || typeof item.id !== 'string' || !item.id) continue
+        const bot = item as unknown as BotProfile
+        const groupReplyMode = isGroupReplyMode(bot.groupReplyMode) ? bot.groupReplyMode : DEFAULT_GROUP_REPLY_MODE
+        this.botsMap.set(item.id, { ...bot, groupReplyMode })
+      }
     }
 
     this.ownersMap.clear()

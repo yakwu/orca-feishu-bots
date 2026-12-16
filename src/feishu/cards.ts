@@ -9,6 +9,7 @@ export const MAX_REQUEST_ID_RUNES = 80
 export const MAX_SOURCE_CHAT_ID_RUNES = 128
 
 export const CARD_TEXT_LIMITS = {
+  summary: 120,
   prompt: 180,
   progressEntries: 5,
   progressStage: 80,
@@ -151,6 +152,20 @@ function trimTrunc(text: string, maxRunes: number): string {
   return truncateRunes(text.trim(), maxRunes)
 }
 
+function buildCardSummary(markdown: string, title: string) {
+  const text = markdown
+    .replace(/^[ \t]*(?:>[ \t]*)+/gm, '')
+    .replace(/^[ \t]*(?:#{1,6}|[-+*]|\d+[.)])[ \t]+/gm, '')
+    .replace(/^[ \t]*(?:`{3,}|~{3,})[^\r\n]*/gm, '')
+    .replace(/!?\[([^\[\]\n]*)\]\((?:[^()\n]|\([^()\n]*\))*\)/g, '$1')
+    .replace(/`/g, '')
+    .replace(/(\*{1,3})([^*\n]+)\1/g, '$2')
+    .replace(/(?<!\w)(_{1,3})([^_\n]+)\1(?!\w)/g, '$2')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return { content: truncateRunes(text || title, CARD_TEXT_LIMITS.summary) }
+}
+
 function cardHeader(template: string, title: string) {
   return { template, title: { tag: 'plain_text', content: title }, padding: '8px 12px 8px 12px' }
 }
@@ -186,8 +201,11 @@ function sourceElements(source: { chatId: string; domain: string }): Record<stri
 }
 
 export function buildNoticeCard(text: string, source: { chatId: string; domain: string }): Record<string, unknown> {
-  return fitCard(trimTrunc(text, 2000), (content) => ({
+  const body = trimTrunc(text, 2000)
+  const summary = buildCardSummary(body, tr('Notice', '提示'))
+  return fitCard(body, (content) => ({
     schema: '2.0',
+    config: { summary },
     body: { elements: [{ tag: 'markdown', content }, ...sourceElements(source)] }
   }))
 }
@@ -199,18 +217,20 @@ export function buildLocalCommandCard(params: {
   source?: { chatId: string; domain: string }
 }): Record<string, unknown> {
   const botName = trimTrunc(params.botName, MAX_BOT_NAME_RUNES)
-  const title = trimTrunc(params.title, 64)
+  const title = `${botName} · ${trimTrunc(params.title, 64)}`
+  const body = trimTrunc(params.markdown, CARD_TEXT_LIMITS.answer)
+  const summary = buildCardSummary(body, title)
   const source = params.source
     ? { chatId: trimTrunc(params.source.chatId, MAX_SOURCE_CHAT_ID_RUNES), domain: params.source.domain }
     : undefined
-  return fitCard(trimTrunc(params.markdown, CARD_TEXT_LIMITS.answer), (content) => {
+  return fitCard(body, (content) => {
     const elements: Record<string, unknown>[] = [{ tag: 'markdown', content }]
     if (source) elements.push(...sourceElements(source))
     elements.push(detailsPanel(tr('Bot: {0} · Local command · 0 tokens', '机器人：{0} · 本地命令 · 0 Token', botName)))
     return {
       schema: '2.0',
-      config: { wide_screen_mode: true, update_multi: true },
-      header: cardHeader('turquoise', `${botName} · ${title}`),
+      config: { wide_screen_mode: true, update_multi: true, summary },
+      header: cardHeader('turquoise', title),
       body: { elements }
     }
   })
@@ -226,6 +246,8 @@ export function buildStageCard(input: BuildStageCardParams): Record<string, unkn
       : undefined
   }
   const meta = STAGE_META[params.stage]
+  const title = `${params.botName} · ${meta.title}`
+  let preview: string | undefined
   let mainText: string
 
   if (params.stage === 'received') {
@@ -234,6 +256,7 @@ export function buildStageCard(input: BuildStageCardParams): Record<string, unkn
     mainText = tr('Replies stopped. Work already sent to Orca may continue.', '已停止回复。已派发的 Orca 任务可能仍在运行。')
   } else if (params.stage === 'processing') {
     const recentSteps = (params.progressHistory ?? []).slice(-CARD_TEXT_LIMITS.progressEntries)
+    preview = recentSteps.slice().reverse().find(entry => entry.text.trim())?.text ?? ''
     const lines =
       recentSteps.length > 0
         ? recentSteps.map((entry) => {
@@ -243,7 +266,8 @@ export function buildStageCard(input: BuildStageCardParams): Record<string, unkn
         : [tr('- **{0}** is working on it. Waiting for an update…', '- 已交由 **{0}** 推进中，等待阶段汇报…', params.botName)]
     mainText = tr('**Progress**\n{0}', '**当前进展**\n{0}', lines.join('\n'))
   } else if (params.stage === 'completed') {
-    mainText = trimTrunc(params.finalAnswer?.trim() || (params.inlineKeys?.length ? '' : tr('(The bot finished without a text reply.)', '（Bot 已完成处理，但未返回正文）')), CARD_TEXT_LIMITS.answer)
+    preview = trimTrunc(params.finalAnswer ?? '', CARD_TEXT_LIMITS.answer)
+    mainText = preview || (params.inlineKeys?.length ? '' : tr('(The bot finished without a text reply.)', '（Bot 已完成处理，但未返回正文）'))
   } else if (params.stage === 'timeout') {
     mainText = trimTrunc(
       params.errorMessage?.trim() ||
@@ -251,9 +275,11 @@ export function buildStageCard(input: BuildStageCardParams): Record<string, unkn
       CARD_TEXT_LIMITS.error
     )
   } else {
-    mainText = tr('**Error**: {0}', '**执行出错**：{0}', trimTrunc(params.errorMessage?.trim() || tr('Unknown error', '未知错误'), CARD_TEXT_LIMITS.error))
+    preview = trimTrunc(params.errorMessage?.trim() || tr('Unknown error', '未知错误'), CARD_TEXT_LIMITS.error)
+    mainText = tr('**Error**: {0}', '**执行出错**：{0}', preview)
   }
 
+  const summary = buildCardSummary(preview ?? mainText, title)
   return fitCard(mainText, (content) => {
     const elements: Record<string, unknown>[] = []
     if (params.note?.trim()) {
@@ -276,8 +302,8 @@ export function buildStageCard(input: BuildStageCardParams): Record<string, unkn
     elements.push(detailsPanel(tr('Bot: {0}\nRequest: `{1}`\nStatus: {2}', '机器人：{0}\n请求：`{1}`\n状态：{2}', params.botName, params.requestId, meta.badge)))
     return {
       schema: '2.0',
-      config: { wide_screen_mode: true, update_multi: true },
-      header: cardHeader(meta.template, `${params.botName} · ${meta.title}`),
+      config: { wide_screen_mode: true, update_multi: true, summary },
+      header: cardHeader(meta.template, title),
       body: { elements }
     }
   })
@@ -299,7 +325,10 @@ export function buildNotifyCard(params: {
   const source = params.source
     ? { chatId: trimTrunc(params.source.chatId, MAX_SOURCE_CHAT_ID_RUNES), domain: params.source.domain }
     : undefined
-  return fitCard(trimTrunc(params.text, CARD_TEXT_LIMITS.answer), (content) => {
+  const title = tr('{0} · Notification', '{0} · 消息推送', botName)
+  const body = trimTrunc(params.text, CARD_TEXT_LIMITS.answer)
+  const summary = buildCardSummary(body, title)
+  return fitCard(body, (content) => {
     const elements: Record<string, unknown>[] = []
     if (content) elements.push({ tag: 'markdown', content })
     elements.push(...imageElements(params.inlineKeys))
@@ -309,8 +338,8 @@ export function buildNotifyCard(params: {
     elements.push(detailsPanel(tr('Bot: {0}\nNotification: `{1}`\nStatus: NOTIFY', '机器人：{0}\n通知：`{1}`\n状态：NOTIFY', botName, notifyId)))
     return {
       schema: '2.0',
-      config: { wide_screen_mode: true, update_multi: true },
-      header: cardHeader('indigo', tr('{0} · Notification', '{0} · 消息推送', botName)),
+      config: { wide_screen_mode: true, update_multi: true, summary },
+      header: cardHeader('indigo', title),
       body: { elements }
     }
   })

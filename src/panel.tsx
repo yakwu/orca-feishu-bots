@@ -98,7 +98,7 @@ export default function FeishuBotsPanel() {
         </EmptyState>
       ) : (
         <Tabs label={tr('Main view', '主视图')} value={tab} onChange={(v) => setActiveTab(v as PanelTab)}>
-          <Tab value="bots" label={tr('Bots ({0})', '机器人 ({0})', snap.bots.length)} icon="bot">
+          <Tab value="bots" label={tr('Bots ({0})', '飞书智能体（{0}）', snap.bots.length)} icon="bot">
             <BotList bots={snap.bots} localOrcaBots={snap.localOrcaBots} selectedId={selectedBot?.id ?? null} />
           </Tab>
           <Tab value="activity" label={tr('Activity ({0})', '动态 ({0})', retainedCount)} icon="activity">

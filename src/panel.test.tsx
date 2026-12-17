@@ -352,7 +352,12 @@ describe('Feishu Bots declarative panel (MECE 2-Tab + iOS Push/Pop IA)', () => {
     const tabs = panel.findAll({ type: 'Tab' })
     assert.equal(tabs.length, 2)
     assert.equal(tabs[0].props.value, 'bots')
+    assert.equal(tabs[0].props.label, '飞书智能体（1）')
     assert.equal(tabs[1].props.value, 'activity')
+    await panel.post('bridge.snapshot', { ...snap, settings: { ...snap.settings, language: 'en' } })
+    assert.equal(panel.findAll({ type: 'Tab' })[0].props.label, 'Bots (1)')
+    await panel.post('bridge.snapshot', snap)
+    assert.equal(panel.findAll({ type: 'Tab' })[0].props.label, '飞书智能体（1）')
 
     // BotList item shows `绑定 CoderBot · Claude`, never `cli_coder_1`, and only 1 Badge (`在线`), zero warning callouts!
     const listItem = panel.find({ type: 'ListItem', label: 'Coder' })

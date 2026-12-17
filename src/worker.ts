@@ -1,5 +1,6 @@
 // Thin trusted-worker assembly layer for Orca Feishu Bots (`feishu-bots`).
-import { isLanguage, resolveLanguage, setLanguage, tr } from './i18n'
+import { isLanguage, isLanguagePreference, languagePreference, localeLanguage, resolveLanguage, type Language, setLanguage, tr } from './i18n'
+import { systemLanguage } from './system-language'
 import type { Disposable, OrcaWorkerApi } from 'orca/worker'
 import { defaultRuntimeDescriptorPath, LocalCallbackServer } from './bridge/callback-server'
 import { BotManager, type FeishuClientFactory } from './core/bot-manager'
@@ -15,7 +16,7 @@ import {
 } from './core/setup-guide'
 import { BridgeStore, toStrictJson, type KeyValueStorage } from './core/store'
 import { UsageTracker } from './core/usage-tracker'
-import { errText, unrefTimer } from './core/utils'
+import { createSerialQueue, errText, unrefTimer } from './core/utils'
 import { OrcaWebhookDispatcher, type BotDispatcher } from './core/webhook'
 import { AppRegistrationClient, AppRegistrationError, buildMinimalAddons, openBaseForBrand } from './feishu/registration'
 import './protocol'
@@ -34,20 +35,23 @@ import {
 export interface WorkerTestOverrides {
   clientFactory?: FeishuClientFactory; dispatcher?: BotDispatcher; registrationClient?: AppRegistrationClient
   discoverLocalOrcaBots?: () => Promise<LocalOrcaBot[]>; usageTracker?: UsageTracker | null
+  systemLanguage?: () => Promise<Language>
   startupUsageRefreshDelayMs?: number
   runtimeFilePath?: string | null; mcpBridgeTargetPath?: string | null; now?: () => number
 }
 
+const HOST_LANGUAGE_KEY = 'orcaHostLanguage'
 const TIMEOUT_SWEEP_INTERVAL_MS = 60_000
 let activeDispose: (() => Promise<void>) | null = null
 let testOverrides: WorkerTestOverrides | null = null
 export const setWorkerTestOverrides = (overrides: WorkerTestOverrides | null): void => { testOverrides = overrides }
 
-export function parseGlobalSettings(raw: Record<string, unknown>): GlobalSettings {
+export function parseGlobalSettings(raw: Record<string, unknown>, fallback?: Language): GlobalSettings {
   const clamp = (v: unknown, lo: number, hi: number, fb: number, round = false): number =>
     typeof v === 'number' && Number.isFinite(v) && (round || Number.isInteger(v)) ? Math.max(lo, Math.min(hi, round ? Math.round(v) : v)) : fb
   return {
-    language: resolveLanguage(raw.language),
+    language: languagePreference(raw.language),
+    effectiveLanguage: resolveLanguage(raw.language, fallback),
     callbackPort: clamp(raw.callbackPort, 0, 65535, DEFAULT_GLOBAL_SETTINGS.callbackPort),
     maxConcurrentPerBot: clamp(raw.maxConcurrentPerBot, 1, 16, 3, true),
     requestTimeoutSec: clamp(raw.requestTimeoutSec, 5, 3600, DEFAULT_GLOBAL_SETTINGS.requestTimeoutSec, true),
@@ -108,8 +112,13 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   const disposables: Disposable[] = []
   const now = testOverrides?.now ?? Date.now
   const log = (m: string): void => orca.log(m)
-  let settings = parseGlobalSettings((await orca.settings.get()) as Record<string, unknown>)
-  setLanguage(settings.language)
+  const [rawSettings, cachedHost] = await Promise.all([
+    orca.settings.get(), storage.get(HOST_LANGUAGE_KEY).catch(() => undefined)
+  ])
+  let hostLanguage = isLanguage(cachedHost) ? cachedHost : undefined
+  let detectedLanguage: Language | undefined
+  let settings = parseGlobalSettings(rawSettings as Record<string, unknown>, hostLanguage)
+  setLanguage(settings.effectiveLanguage)
   let pluginDirInfo: PluginDirInfo = UNRESOLVED_PLUGIN_DIR
   let registrationState: RegistrationSnapshot = { state: 'idle' }
   let registrationAbort: AbortController | null = null
@@ -153,6 +162,26 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     onNotify: (title, body) => void orca.host.call('notifications.show', { title, body }).catch(() => undefined),
     now, log
   })
+
+  const saveHost = createSerialQueue()
+  let disposed = false
+  const syncLanguage = (): void => {
+    const effectiveLanguage = resolveLanguage(settings.language, hostLanguage ?? detectedLanguage)
+    settings = { ...settings, effectiveLanguage }
+    setLanguage(effectiveLanguage)
+    if (settings.language === 'auto' && !hostLanguage && !detectedLanguage) {
+      const detect = testOverrides?.systemLanguage ?? systemLanguage
+      void detect().then(language => {
+        if (disposed || hostLanguage || settings.language !== 'auto' || detectedLanguage) return
+        detectedLanguage = language
+        if (settings.effectiveLanguage !== language) {
+          syncLanguage()
+          manager.emitSnapshot({ immediate: true })
+        }
+      })
+    }
+  }
+  syncLanguage()
 
   const startCallbackServer = async (port: number): Promise<void> => {
     if (callbackServer) { await callbackServer.stop().catch(() => undefined); callbackServer = null }
@@ -243,7 +272,16 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     panels.handle(method, (async (input: never) => { await fn(input); return manager.getSnapshot() }) as never)
 
   disposables.push(
-    panels.handle('bridge.getSnapshot', () => manager.getSnapshot()),
+    panels.handle('bridge.getSnapshot', async input => {
+      const language = localeLanguage(input?.locale)
+      if (language && language !== hostLanguage) {
+        hostLanguage = language
+        syncLanguage()
+        manager.emitSnapshot({ immediate: true })
+        await saveHost(() => storage.set(HOST_LANGUAGE_KEY, language)).catch(() => undefined)
+      }
+      return manager.getSnapshot()
+    }),
     snapRpc('orcaBots.refresh', () => manager.refreshLocalOrcaBots({ emit: true })),
     snapRpc('bot.create', (i) => manager.createBot(i)),
     snapRpc('bot.update', (i) => manager.updateBot(i)),
@@ -269,11 +307,11 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     panels.handle('usage.refresh', (i) => manager.refreshUsage(i)),
     panels.handle('settings.setLanguage', async (input) => {
       const language = input?.language
-      if (!isLanguage(language)) throw new Error(tr('Unsupported language', '不支持该语言'))
+      if (!isLanguagePreference(language)) throw new Error(tr('Unsupported language', '不支持该语言'))
       await orca.settings.set('language', language)
       if (settings.language !== language) {
         settings = { ...settings, language }
-        setLanguage(language)
+        syncLanguage()
         manager.emitSnapshot({ immediate: true })
       }
       return manager.getSnapshot()
@@ -343,7 +381,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       const limitChanged = next.maxConcurrentPerBot !== settings.maxConcurrentPerBot
       const usageChanged = next.enableUsageAttribution !== settings.enableUsageAttribution
       settings = next
-      setLanguage(next.language)
+      syncLanguage()
       if (portChanged) await startCallbackServer(settings.callbackPort).catch((err) => log(`callback server restart failed: ${errText(err)}`))
       if (limitChanged) manager.resumeQueue()
       if (usageChanged) manager.syncUsageAttributionSetting()
@@ -370,6 +408,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   }, TIMEOUT_SWEEP_INTERVAL_MS))
 
   activeDispose = async () => {
+    disposed = true
     clearInterval(timeoutSweepTimer)
     cancelRegistration()
     for (const d of disposables) d.dispose()

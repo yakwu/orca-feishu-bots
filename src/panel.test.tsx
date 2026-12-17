@@ -155,7 +155,30 @@ afterEach(async () => {
 })
 
 describe('Feishu Bots declarative panel (MECE 2-Tab + iOS Push/Pop IA)', () => {
-  test('defaults old settings to English and switches languages without remounting', async () => {
+  test('uses the panel locale immediately and sends it with the handshake', async () => {
+    const snap = makeSnapshot()
+    snap.settings.language = 'auto'
+    snap.settings.effectiveLanguage = 'en'
+    let received: string | undefined
+    const host = mockHost({ requests: {
+      ...createMockDraftHandlers().requests,
+      'bridge.getSnapshot': input => {
+        received = input?.locale
+        return snap
+      },
+      'settings.setLanguage': ({ language }) => ({ ...snap, settings: { ...snap.settings, language } })
+    } })
+    panel = await mount(panelModule, { host, locale: 'zh-HK' })
+    assert.equal(received, 'zh-HK')
+    await panel.press({ role: 'button', label: '数据与连接工具' })
+    assert.equal(panel.valueOf({ label: '语言' }), 'auto')
+    await panel.select({ label: '语言' }, 'zh-CN')
+    assert.equal(panel.valueOf({ label: '语言' }), 'zh-CN')
+    await panel.select({ label: '语言' }, 'auto')
+    assert.equal(panel.valueOf({ label: '语言' }), 'auto')
+  })
+
+  test('follows an English host for old settings and switches languages without remounting', async () => {
     const snap = makeSnapshot()
     delete snap.settings.language
     const host = mockHost({ requests: {

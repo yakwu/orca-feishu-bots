@@ -279,7 +279,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 
   disposables.push(
     panels.handle('bridge.updatePlugin', () => {
-      void updater.update()
+      void updater.update().then(outcome => {
+        if (!disposed && outcome) log('Plugin update: ' + outcome)
+      })
       return { ok: true as const }
     }),
     panels.handle('bridge.getSnapshot', async input => {

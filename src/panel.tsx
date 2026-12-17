@@ -88,6 +88,10 @@ export default function FeishuBotsPanel() {
               disabled={update.status === 'updating' || update.status === 'approval'} onPress={updatePlugin}>
               {update.status === 'updating' ? tr('Updating…', '更新中…')
                 : update.status === 'approval' ? tr('Approve in Orca plugin settings', '请前往 Orca 插件设置审批')
+                : update.reason === 'timeout' ? tr('Timed out. Retry', '更新超时，重试')
+                : update.reason === 'network' ? tr('Network error. Retry', '网络异常，重试')
+                : update.reason === 'launch' ? tr('CLI unavailable. Retry', '命令不可用，重试')
+                : update.reason === 'invalid' ? tr('Invalid response. Retry', '返回异常，重试')
                 : update.status === 'failed' ? tr('Update failed. Retry', '更新失败，重试')
                 : tr('Update v{0}', '更新 v{0}', update.latestVersion)}
             </Button>

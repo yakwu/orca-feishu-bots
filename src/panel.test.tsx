@@ -181,6 +181,12 @@ describe('Feishu Bots declarative panel (MECE 2-Tab + iOS Push/Pop IA)', () => {
       assert.ok(panel.find({ role: 'button', text: en }))
     }
     assert.equal(calls, 2)
+    const setup = { ...snap.setup, update: { status: 'failed', reason: 'timeout', latestVersion: '1.2.3' } as const }
+    await panel.post('bridge.snapshot', { ...snap, setup })
+    await panel.press({ role: 'button', text: '更新超时，重试' })
+    assert.equal(calls, 3)
+    await panel.post('bridge.snapshot', { ...snap, setup, settings: { ...snap.settings, language: 'en' } })
+    assert.ok(panel.find({ role: 'button', text: 'Timed out. Retry' }))
     await panel.post('bridge.snapshot', snap)
     assert.ok(!panel.find({ role: 'button', text: '更新失败，重试' }))
   })

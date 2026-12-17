@@ -141,6 +141,7 @@ export class BotManager {
       getClient: (id) => this.runtimes.get(id)?.client ?? null,
       updateClientStatus: (id, status) => { const rt = this.runtimes.get(id); if (rt) rt.status = status },
       serializeGuard: (fn) => this.serializeGuard(fn), emitSnapshot: () => this.emitSnapshot(),
+      checkDecision: opts.questions ? record => this.questions!.checkDecision(record) : undefined,
       onRequestSettled: (requestId) => {
         this.scheduleUsageAttribution(requestId)
         const request = this.store.getRequest(requestId)

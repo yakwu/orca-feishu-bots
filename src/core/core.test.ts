@@ -21,6 +21,7 @@ import { FeishuOpenApiClient } from '../feishu/openapi'
 import { parseAttachments, uploadAttachments } from './attachments'
 import { BotManager, type SecretStore } from './bot-manager'
 import { evaluateIncomingMessage, PAIRING_MAX_ATTEMPTS, PAIRING_TTL_MS, type GuardContext } from './guard'
+import type { ItemReader } from './needs-you'
 import { makeTokenCounts, PRICING_TABLE_VERSION } from './pricing'
 import {
   AUTOMATION_PROMPT,
@@ -236,7 +237,7 @@ afterEach(() => setLanguage('en'))
 
 describe('Needs you', () => {
   const choice = { question: '发布吗？', replies: [{ label: '发布', recommended: true }, { label: '等待' }] }
-  async function setup(decisions: { question: string; replies?: { label: string }[] }[], group = false, session = 'session') {
+  async function setup(decisions: { question: string; replies?: { label: string }[] }[], group = false, direct = true) {
     const storage = new MemoryStorage()
     const store = new BridgeStore(storage)
     const client = new MockFeishuClient('ou_bot')
@@ -244,21 +245,22 @@ describe('Needs you', () => {
     const item = { uid: 'uid7', number: 7, title: '版本', status: 'needs_you', chat: { id: 'session' },
       question: { eventId: 'e1', text: '填写说明', decisions } }
     let requestId = '', shows = 0, lists = 0
+    const reader: ItemReader = {
+      list: async () => { lists++; return { items: [item, item] } },
+      show: async () => {
+        shows++
+        const at = store.getRequest(requestId)?.createdAt ?? 1
+        const data = { requestId: direct ? requestId : undefined, ask: { context: '上下文' } }
+        return { item, events: [{ id: 'e1', at, data }] }
+      }
+    }
     const secrets = new MemorySecrets()
     const createManager = () => new BotManager({
       store, clientFactory: () => client, secrets, getSettings: () => DEFAULT_GLOBAL_SETTINGS,
       dispatcher: { dispatch: async payload => { calls.push(payload); return { accepted: true } } },
       questions: {
         cards: new BoundedCollection(storage, 'questions'),
-        reader: {
-          list: async () => { lists++; return [item, item] },
-          show: async () => {
-            shows++
-            const at = store.getRequest(requestId)?.createdAt ?? 1
-            return { item, events: [{ id: 'e1', at, data: { ask: { context: '上下文' } } }] }
-          },
-          runs: async () => [{ chatSessionId: session, event: { subject: requestId }, startedAt: 1 }]
-        }
+        reader
       }
     })
     const manager = createManager()
@@ -270,11 +272,12 @@ describe('Needs you', () => {
       const request = await manager.handleIncomingMessage(bot.id, makeMsg({ chatId: 'oc_group', chatType: 'group',
         messageId: 'anchor', text: '@bot hello', mentions: [{ key: '@bot', openId: 'ou_bot', name: 'Demo' }] }))
       requestId = request.requestId!
-      await manager.handleBotComplete({ requestId, answer: 'done' })
+      if (direct) await manager.handleBotComplete({ requestId, answer: 'done' })
+      else await manager.connectBot(bot.id)
     } else await manager.connectBot(bot.id)
-    await until(() => client.sentCards.length + client.replies.length >= (group ? 2 : 1))
+    await until(() => storage.data.has('questions'))
     const action = { appId: bot.appId, messageId: group ? 'reply_2' : 'sent_1', operatorOpenId: 'ou_owner_1' }
-    return { client, manager, createManager, bot, store, calls, action, item, click: client.onQuestion!, shows: () => shows, lists: () => lists }
+    return { client, manager, createManager, bot, store, calls, action, item, reader, click: client.onQuestion!, shows: () => shows, lists: () => lists }
   }
 
   async function until(condition: () => boolean) {
@@ -298,7 +301,7 @@ describe('Needs you', () => {
       click({ ...action, choice: 0 })
       await until(() => calls.length > 0 && client.patches.length > 0)
       click({ ...action, choice: 0 })
-      assert.equal(f.shows(), 2)
+      assert.equal(f.shows(), 3)
       assert.equal(calls.length, 1)
       assert.equal(calls[0].sender_role, 'owner')
       assert.equal(calls[0].target_bot, 'WorkBot')
@@ -325,7 +328,7 @@ describe('Needs you', () => {
     } finally { await next.dispose() }
   })
 
-  test('群聊完成后按自动化会话回复原话题，多题确认时仅 Owner 可提交', async () => {
+  test('群聊完成后按提问事件的请求 ID 回复原话题，多题确认时仅 Owner 可提交', async () => {
     const f = await setup([choice, { question: '环境', replies: [{ label: '预览' }] }, { question: '补充' }], true)
     try {
       const { client, calls, action, click } = f
@@ -343,13 +346,142 @@ describe('Needs you', () => {
     } finally { await f.manager.dispose() }
   })
 
-  test('最近群聊与 Item 会话不匹配时仅私发，撤销配对后拒绝提交', async () => {
-    const f = await setup([choice], true, 'other-session')
+  test('共享会话内私有提问与群请求时间重叠但缺少直接归属时仅私发，撤销配对后拒绝提交', async () => {
+    const f = await setup([choice], true, false)
     try {
+      assert.equal(f.store.getRequest(f.calls[0].request_id)?.status, 'dispatched')
+      assert.equal(f.client.replies.length, 1)
       assert.equal(f.client.sentCards[0].target.receiveId, 'oc_dm_1')
       await f.manager.revokeOwnerPairing(f.bot.id)
       assert.equal(f.click({ ...f.action, messageId: 'sent_2', choice: 0 }).type, 'error')
       assert.equal(f.shows(), 1)
+    } finally { await f.manager.dispose() }
+  })
+
+  test('Owner 换绑后旧卡失效，新 Owner 可在私聊回答同一题', async () => {
+    const f = await setup([choice])
+    try {
+      await f.store.saveOwnerState(f.bot.id, { ownerOpenId: 'ou_new', ownerDmChatId: 'oc_new' })
+      await f.manager.connectBot(f.bot.id)
+      await until(() => f.client.sentCards.length === 2)
+      assert.equal(f.client.sentCards[1].target.receiveId, 'oc_new')
+      assert.ok(JSON.stringify(f.client.patches[0]).includes('卡片已失效'))
+      assert.equal(f.click({ ...f.action, choice: 0 }).type, 'error')
+      f.click({ ...f.action, operatorOpenId: 'ou_new', messageId: 'sent_2', choice: 1 })
+      await until(() => f.calls.length === 1)
+    } finally { await f.manager.dispose() }
+  })
+
+  test('移除群白名单后改发 Owner 私聊，旧群卡作废', async () => {
+    const f = await setup([choice], true)
+    try {
+      await f.store.saveBot({ ...f.bot, allowedChatIds: '' })
+      await f.manager.connectBot(f.bot.id)
+      await until(() => f.client.sentCards.length === 1)
+      assert.equal(f.client.sentCards[0].target.receiveId, 'oc_dm_1')
+      assert.equal(f.click({ ...f.action, choice: 1 }).type, 'error')
+      assert.ok(f.client.patches.some(p => p.messageId === 'reply_2' && JSON.stringify(p.card).includes('失效')))
+      assert.equal(f.client.replies.length, 2)
+    } finally { await f.manager.dispose() }
+  })
+
+  test('读完整个游标链后再投递，重复游标时丢弃不完整批次', async () => {
+    const f = await setup([choice])
+    try {
+      const cursors: (string | undefined)[] = []
+      f.item.question.eventId = 'e2'
+      f.reader.list = async (_, cursor) => {
+        cursors.push(cursor)
+        return cursor ? { items: [f.item] } : { items: [], nextCursor: '123:4' }
+      }
+      await f.manager.connectBot(f.bot.id)
+      await until(() => f.client.sentCards.length === 2)
+      assert.deepEqual(cursors, [undefined, '123:4'])
+      f.item.question.eventId = 'e3'
+      f.reader.list = async (_, cursor) => {
+        cursors.push(cursor)
+        return { items: [f.item], nextCursor: 'loop' }
+      }
+      await f.manager.connectBot(f.bot.id)
+      await until(() => cursors.length >= 4)
+      assert.equal(cursors.length, 4)
+      assert.equal(f.shows(), 2)
+    } finally { await f.manager.dispose() }
+  })
+
+  test('游标持续变化时按页数上限停止，保留原去重记录', async () => {
+    const f = await setup([choice])
+    try {
+      let pages = 0
+      const original = f.reader.list
+      f.reader.list = async () => ({ items: [], nextCursor: String(++pages) })
+      await f.manager.connectBot(f.bot.id)
+      await until(() => pages >= 100)
+      assert.equal(pages, 100)
+      f.reader.list = original
+      await f.manager.connectBot(f.bot.id)
+      await until(() => f.lists() === 2)
+      assert.equal(f.shows(), 1)
+    } finally { await f.manager.dispose() }
+  })
+
+  test('停用后结束正在读取的批次，跳过余下题目', async () => {
+    const f = await setup([choice])
+    const items = [8, 9].map(number => ({ ...f.item, number, uid: 'uid' + number }))
+    const seen: number[] = []
+    let resume!: () => void
+    const paused = new Promise<void>(resolve => { resume = resolve })
+    f.reader.list = async () => ({ items })
+    f.reader.show = async number => {
+      seen.push(number)
+      await paused
+      return { item: items[number - 8], events: [] }
+    }
+    await f.manager.connectBot(f.bot.id)
+    await until(() => seen.length === 1)
+    await f.manager.dispose()
+    resume()
+    await new Promise(resolve => setTimeout(resolve, 5))
+    assert.deepEqual(seen, [8])
+    assert.equal(f.client.sentCards.length, 1)
+  })
+
+  test('PATCH 暂时失败后独立重试，点击重放不会重复派发', async () => {
+    const f = await setup([choice])
+    try {
+      const patch = f.client.patchCard.bind(f.client)
+      let attempts = 0
+      f.client.patchCard = async (messageId, card) => {
+        if (++attempts === 1) throw new Error('temporary')
+        await patch(messageId, card)
+      }
+      f.click({ ...f.action, choice: 0 })
+      await until(() => attempts === 1)
+      f.click({ ...f.action, choice: 1 })
+      await until(() => f.client.patches.length === 1)
+      assert.equal(attempts, 2)
+      assert.ok(JSON.stringify(f.client.patches[0]).includes('已提交'))
+      assert.equal(f.calls.length, 1)
+    } finally { await f.manager.dispose() }
+  })
+
+  for (const changed of ['status', 'eventId']) test('排队期间 Orca 端已处理，出队时停止派发：' + changed, async () => {
+    const f = await setup([choice])
+    try {
+      const first = await f.manager.handleIncomingMessage(f.bot.id, makeMsg())
+      f.click({ ...f.action, choice: 0 })
+      await until(() => f.client.patches.length === 1)
+      const queued = f.store.listRequests().find(r => r.messageId === f.action.messageId)!
+      assert.ok(queued.queued?.questionKey)
+      assert.equal(f.shows(), 2)
+      if (changed === 'status') f.item.status = 'done'
+      else f.item.question.eventId = 'e2'
+      await f.manager.handleBotComplete({ requestId: first.requestId!, answer: 'ok' })
+      await until(() => f.store.getRequest(queued.requestId)?.status === 'posted')
+      assert.equal(f.calls.length, 1)
+      assert.ok(f.client.patches.some(p => p.messageId === f.action.messageId && JSON.stringify(p.card).includes('已在 Orca 端处理')))
+      await f.manager.handleIncomingMessage(f.bot.id, makeMsg())
+      assert.equal(f.calls.length, 2)
     } finally { await f.manager.dispose() }
   })
 

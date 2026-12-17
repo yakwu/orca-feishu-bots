@@ -8,7 +8,7 @@ import { fingerprint } from './attachments'
 import { shouldReplyInThread } from './request-flow'
 import { resolveBotRoutes } from './routes'
 import { BoundedCollection, type BridgeStore } from './store'
-import { createSerialQueue, unrefTimer } from './utils'
+import { createKeyedSerialQueue, createSerialQueue, sleepUnref, unrefTimer } from './utils'
 
 interface Item {
   uid?: string
@@ -20,13 +20,12 @@ interface Item {
 }
 interface Detail {
   item: Item
-  events: { id: string; at: number; data: { ask?: { context?: string }; text?: string } }[]
+  events: { id: string; at: number; data: { requestId?: string; ask?: { context?: string }; text?: string } }[]
 }
-interface Run { chatSessionId: string; event?: { subject?: string }; startedAt: number }
+interface Page { items: Item[]; nextCursor?: string | null }
 export interface ItemReader {
-  list(bot: string): Promise<Item[]>
+  list(bot: string, cursor?: string): Promise<Page>
   show(number: number): Promise<Detail>
-  runs(): Promise<Run[]>
 }
 
 const defaultCli = process.platform === 'darwin' ? '/Applications/Orca.app/Contents/Resources/bin/orca'
@@ -48,9 +47,8 @@ function cli<T>(...args: string[]): Promise<T> {
 }
 
 export const localItems: ItemReader = {
-  list: async bot => (await cli<{ items: Item[] }>('bot', 'item', 'list', '--bot', bot, '--status', 'needs-you')).items,
-  show: number => cli('bot', 'item', 'show', String(number)),
-  runs: async () => (await cli<{ runs: Run[] }>('automations', 'runs', '--limit', '30')).runs
+  list: (bot, cursor) => cli('bot', 'item', 'list', '--bot', bot, '--status', 'needs-you', ...(cursor ? ['--cursor', cursor] : [])),
+  show: number => cli('bot', 'item', 'show', String(number))
 }
 
 function key(item: Item) {
@@ -89,7 +87,7 @@ function prompt(item: Item, card: Question, answers: string[]) {
 }
 
 type Destination = {
-  botId: string; appId: string; domain: string; owner: string; target: string; chatId: string; sourceId?: string
+  botId: string; appId: string; domain: string; owner: string; target: string; chatId: string; sourceId?: string; direct?: boolean
 }
 type Pending = Destination & { key: string; number: number; messageId: string; closed?: boolean }
 
@@ -97,7 +95,7 @@ export interface QuestionOptions { reader: ItemReader; cards: BoundedCollection 
 interface Environment extends QuestionOptions {
   store: BridgeStore
   client(id: string): FeishuClient | undefined
-  submit(bot: BotProfile, target: string, messageId: string, text: string, source?: BridgeRequestRecord): Promise<void>
+  submit(bot: BotProfile, target: string, messageId: string, text: string, questionKey: string, source?: BridgeRequestRecord): Promise<void>
   log(message: string): void
 }
 
@@ -106,6 +104,8 @@ export class NeedsYou {
   private readonly busy = new Set<string>()
   private readonly persist = createSerialQueue()
   private readonly targets = new Set<string>()
+  private readonly patches = createKeyedSerialQueue()
+  private stopped = false
   private scanning = false
   private timer?: ReturnType<typeof setInterval>
 
@@ -113,11 +113,13 @@ export class NeedsYou {
 
   async start() {
     const saved = await this.env.cards.load() as Pending[]
+    if (this.stopped) return
     for (const entry of saved) this.pending.set(entry.key, entry)
-    this.timer = unrefTimer(setInterval(() => this.poll(), 45_000))
+    this.timer = unrefTimer(setInterval(() => { if (!this.scanning) this.poll() }, 45_000))
   }
 
   stop() {
+    this.stopped = true
     clearInterval(this.timer)
     this.targets.clear()
   }
@@ -126,10 +128,10 @@ export class NeedsYou {
     return this.persist(() => this.env.cards.save([...this.pending.values()]))
   }
 
-  private bindings() {
+  private bindings(connectedOnly = true) {
     return this.env.store.listBots().flatMap(bot => {
       const { ownerOpenId: owner, ownerDmChatId: chatId } = this.env.store.getOwnerState(bot.id)
-      if (!owner || !chatId || this.env.client(bot.id)?.getStatus().state !== 'connected') return []
+      if (!owner || !chatId || (connectedOnly && this.env.client(bot.id)?.getStatus().state !== 'connected')) return []
       return resolveBotRoutes(bot).routes.filter(route => route.webhookUrl).map(route => ({
         botId: bot.id, appId: bot.appId, domain: bot.domain, owner, target: route.name, chatId
       }))
@@ -137,11 +139,27 @@ export class NeedsYou {
   }
 
   poll(target?: string) {
+    if (this.stopped) return
     if (target) this.targets.add(target)
-    else if (!this.scanning) {
+    else {
       for (const binding of this.bindings()) this.targets.add(binding.target)
     }
     if (!this.scanning) void this.drain()
+  }
+
+  private async listAll(target: string) {
+    const items: Item[] = []
+    const cursors = new Set<string>()
+    let cursor: string | undefined
+    while (!this.stopped && cursors.size < 100) {
+      const page = await this.env.reader.list(target, cursor)
+      items.push(...page.items)
+      if (!page.nextCursor) return items
+      cursor = page.nextCursor
+      if (cursors.has(cursor)) break
+      cursors.add(cursor)
+    }
+    if (!this.stopped) throw new Error('Incomplete item list')
   }
 
   private async drain() {
@@ -152,17 +170,27 @@ export class NeedsYou {
         const bindings = this.bindings().filter(b => b.target === target)
         if (!bindings.length) continue
         try {
-          const items = await this.env.reader.list(target)
-          // Keep active questions and a short history so old clicks can still show the Orca result.
-          const current = new Set(items.map(key))
+          const items = await this.listAll(target)
+          if (!items || this.stopped) return
+          // 完整读取后才裁剪历史，保留最近的旧卡以便点击时提示已处理。
+          const current = new Map(items.map(item => [key(item), item]))
           const stale = [...this.pending.values()].filter(e => e.target === target && !current.has(e.key) && !this.busy.has(e.key))
           if (stale.length > 100) {
             for (const entry of stale.slice(0, -100)) this.pending.delete(entry.key)
             await this.save()
           }
-          for (const item of items) {
-            const id = key(item)
-            if (!id || this.pending.has(id)) continue
+          for (const [id, item] of current) {
+            if (this.stopped) return
+            if (!id || this.busy.has(id)) continue
+            const previous = this.pending.get(id)
+            if (previous) {
+              // 短暂离线不改变投递权限，避免重连时重复推送。
+              if (previous.closed || this.authorized(previous, false) || this.env.store.hasRequestForMessage(previous.botId, previous.messageId)) continue
+              this.pending.delete(id)
+              await this.save()
+              this.retire(previous)
+              if (this.stopped) return
+            }
             try { await this.post(bindings, item.number, id) }
             catch { this.env.log('Needs you: failed to read or send #' + item.number) }
           }
@@ -171,50 +199,52 @@ export class NeedsYou {
     } finally { this.scanning = false }
   }
 
-  private async destination(bindings: Destination[], { item, events }: Detail): Promise<Destination | undefined> {
-    // A reused automation chat can contain several Feishu threads. Only a unique
-    // owner request active when this exact question was asked can route to a group.
-    const at = events.find(event => event.id === item.question?.eventId)?.at
+  private destination(bindings: Destination[], { item, events }: Detail): Destination | undefined {
     const target = bindings[0].target
     const configured = this.env.store.listBots().filter(bot => resolveBotRoutes(bot).routes.some(route =>
       route.name.toLowerCase() === target.toLowerCase() && route.webhookUrl))
     const fallback = configured.length === 1 ? bindings[0] : undefined
-    if (!item.chat?.id || !at) return fallback
-    const active = this.env.store.peekRequests().filter(r => r.targetBot === target && r.createdAt <= at && at <= (r.completedAt ?? r.deadlineAt))
-    if (!active.length) return fallback
-    const runs = await this.env.reader.runs().catch(() => [])
-    const matches = active.filter(r => runs.some(run => run.chatSessionId === item.chat?.id &&
-      run.event?.subject === r.requestId && run.startedAt <= at))
-    if (matches.length !== 1) return fallback
-    const record = matches[0]
+    // 共享会话和时间重叠都无法证明归属。只接受提问事件本身携带的请求 ID。
+    const event = events.find(event => event.id === item.question?.eventId)
+    if (!event?.data.requestId) return fallback
+    const record = this.env.store.getRequest(event.data.requestId)
+    if (!record || record.targetBot !== target || record.kind === 'notify' ||
+        !(record.createdAt <= event.at && event.at <= (record.completedAt ?? record.deadlineAt))) return fallback
     const binding = bindings.find(b => b.botId === record.botId && b.appId === record.appId && b.owner === record.senderOpenId)
     if (!binding || record.chatType !== 'group') return binding ?? fallback
-    const group = { ...binding, sourceId: record.requestId, chatId: record.chatId }
+    const group = { ...binding, sourceId: record.requestId, chatId: record.chatId, direct: true }
     return this.authorized(group) ? group : binding
   }
 
-  private authorized(dest: Destination) {
+  private retire(entry: Pending) {
+    const bot = this.env.store.getBot(entry.botId)
+    if (this.stopped || bot?.appId !== entry.appId || bot.domain !== entry.domain) return
+    const card = questionCard({ number: entry.number, title: 'Orca', decisions: [], context: '' }, tr('Expired', '卡片已失效'))
+    void this.env.client(entry.botId)?.patchCard(entry.messageId, card).catch(() => this.env.log('Needs you: could not retire old card'))
+  }
+
+  private authorized(dest: Destination, connectedOnly = true) {
     const bot = this.env.store.getBot(dest.botId)
-    if (!bot || bot.domain !== dest.domain || !this.bindings().some(b => b.botId === dest.botId && b.appId === dest.appId && b.target === dest.target &&
+    if (this.stopped || !bot || bot.domain !== dest.domain || !this.bindings(connectedOnly).some(b => b.botId === dest.botId && b.appId === dest.appId && b.target === dest.target &&
       b.owner === dest.owner && (dest.sourceId || b.chatId === dest.chatId))) return false
     if (!dest.sourceId) return true
     const source = this.env.store.getRequest(dest.sourceId)
-    return !!source && source.senderOpenId === dest.owner && source.botId === dest.botId && source.appId === dest.appId &&
+    return dest.direct === true && !!source && source.senderOpenId === dest.owner && source.botId === dest.botId && source.appId === dest.appId &&
       source.targetBot === dest.target && source.chatType === 'group' && !source.ownerDm && !source.deliveryBlocked && !source.stopped && source.chatId === dest.chatId &&
       bot.groupReplyMode !== 'owner-dm' && parseAllowedChatIds(bot.allowedChatIds).includes(dest.chatId)
   }
 
   private async post(bindings: Destination[], number: number, id: string) {
     const detail = await this.env.reader.show(number)
-    if (key(detail.item) !== id) return
-    const dest = await this.destination(bindings, detail)
+    if (this.stopped || key(detail.item) !== id) return
+    const dest = this.destination(bindings, detail)
     if (!dest || !this.authorized(dest)) return
     const client = this.env.client(dest.botId)!
     const check = () => {
       if (client !== this.env.client(dest.botId) || !this.authorized(dest)) throw new Error('Destination changed')
     }
     const card = questionCard(question(detail))
-    const uuid = fingerprint([id, dest.appId, dest.chatId]).slice(0, 40)
+    const uuid = fingerprint([id, dest.appId, dest.owner, dest.chatId]).slice(0, 40)
     const source = dest.sourceId && this.env.store.getRequest(dest.sourceId)
     const { messageId } = source
       ? await client.replyCard({ card, uuid, messageId: source.messageId, replyInThread: shouldReplyInThread(source) }, check)
@@ -244,6 +274,42 @@ export class NeedsYou {
     return { type: 'info', content: tr('Checking…', '正在核对…') }
   }
 
+  private handled(entry: Pending) {
+    return questionCard({ number: entry.number, title: 'Orca', decisions: [], context: '' }, tr('Handled in Orca', '已在 Orca 端处理'))
+  }
+
+  private patch(entry: Pending, card: Record<string, unknown>) {
+    // 每张卡片串行更新，重试只触及飞书展示，不重新提交答案。
+    return this.patches(entry.messageId, async () => {
+      for (const delay of [0, 200, 1000]) {
+        if (delay) await sleepUnref(delay)
+        if (!this.authorized(entry)) return
+        const client = this.env.client(entry.botId)!
+        try {
+          await client.patchCard(entry.messageId, card, () => {
+            if (this.env.client(entry.botId) !== client || !this.authorized(entry)) throw new Error('Authorization changed')
+          })
+          return
+        } catch { this.env.log('Needs you: failed to patch #' + entry.number) }
+      }
+    })
+  }
+
+  async checkDecision(record: BridgeRequestRecord) {
+    // 旧版本已入队的回答只有卡片消息 ID。普通飞书互动消息没有对应卡片。
+    const id = record.queued?.questionKey
+    const entry = id ? this.pending.get(id) : [...this.pending.values()].find(e => e.botId === record.botId && e.messageId === record.messageId)
+    if (!entry && !id) return true
+    if (!entry || entry.messageId !== record.messageId || entry.botId !== record.botId || !this.authorized(entry)) {
+      throw new Error('Question unavailable')
+    }
+    const { item } = await this.env.reader.show(entry.number)
+    if (!item?.status || item.number !== entry.number || !this.authorized(entry)) throw new Error('Question verification failed')
+    if (key(item) === entry.key) return true
+    void this.patch(entry, this.handled(entry))
+    return false
+  }
+
   private async answer(entry: Pending, action: QuestionAction) {
     const client = this.env.client(entry.botId)!
     const check = () => {
@@ -255,17 +321,16 @@ export class NeedsYou {
     const { item } = detail
     let card
     if (key(item) !== entry.key) {
-      card = questionCard({ number: entry.number, title: 'Orca', decisions: [], context: '' }, tr('Handled in Orca', '已在 Orca 端处理'))
+      card = this.handled(entry)
     } else {
       const q = question(detail)
       const answers = readAnswers(q, action)
       if (answers.some(answer => !answer)) throw new Error('Invalid answers')
       const source = entry.sourceId ? this.env.store.getRequest(entry.sourceId) : undefined
-      await this.env.submit(this.env.store.getBot(entry.botId)!, entry.target, entry.messageId, prompt(item, q, answers), source)
+      await this.env.submit(this.env.store.getBot(entry.botId)!, entry.target, entry.messageId, prompt(item, q, answers), entry.key, source)
       card = questionCard(q, tr('Submitted', '已提交'), answers)
     }
     entry.closed = true
-    await this.save()
-    await client.patchCard(entry.messageId, card, check)
+    await Promise.all([this.save(), this.patch(entry, card)])
   }
 }

@@ -93,6 +93,7 @@ export interface RequestEngineEnv {
   updateClientStatus: (botId: string, status: BotConnectionSnapshot) => void
   serializeGuard: <T>(fn: () => Promise<T>) => Promise<T>
   emitSnapshot: () => void
+  checkDecision?: (record: BridgeRequestRecord) => Promise<boolean>
   onRequestSettled?: (requestId: string) => void
   onNotify?: (title: string, body: string) => void
   now: () => number
@@ -288,7 +289,7 @@ export class RequestEngine {
     return { conv, threadMode, threadId }
   }
 
-  async submitDecision(bot: BotProfile, targetBot: string, messageId: string, text: string, source?: BridgeRequestRecord) {
+  async submitDecision(bot: BotProfile, targetBot: string, messageId: string, text: string, questionKey: string, source?: BridgeRequestRecord) {
     const owner = this.env.store.getOwnerState(bot.id)
     if (!owner.ownerOpenId || !owner.ownerDmChatId || this.disposed) throw new Error('Owner unavailable')
     const now = this.env.now()
@@ -301,7 +302,7 @@ export class RequestEngine {
       record.conversationKey = source.conversationKey
       record.queued.threadOrRootId = this.env.store.getBinding(source.conversationKey)?.threadOrRootId ?? record.queued.threadOrRootId
     }
-    await this.env.store.saveRequest(record)
+    await this.env.store.saveRequest({ ...record, queued: { ...record.queued, questionKey } })
     this.scheduleTimeout(record.requestId, CONTEXT_LIMITS.timeoutMs + timeoutMs)
     this.env.emitSnapshot()
     this.resumeQueue()
@@ -439,9 +440,23 @@ export class RequestEngine {
       if (prepared.lazyContext) this.storeLazyContext(requestId, prepared.lazyContext)
     }
     const timeoutMs = Math.max(5, this.env.getSettings().requestTimeoutSec) * 1000
+    // 在排队和上下文准备完成后再查一次。复核期间允许停止和超时，入锁后重新检查请求状态。
+    if (queued.questionKey && !this.env.checkDecision) throw new Error('Question verification unavailable')
+    const needsCheck = queued.questionKey || queued.messageType === 'interactive'
+    const currentQuestion = needsCheck && this.env.checkDecision ? await this.env.checkDecision(record) : true
     const webhookUrl = await this.withRequestLock(requestId, async () => {
       const current = this.env.store.getRequest(requestId)
       if (this.disposed || this.cancelling.has(requestId) || !current?.queued || current.deadlineAt <= this.env.now()) return
+      if (!currentQuestion) {
+        const at = this.env.now()
+        await this.env.store.updateRequest(requestId, cur => ({
+          ...cur, status: 'posted', outcome: 'completed', completedAt: at, postedAt: at, updatedAt: at,
+          finalAnswer: tr('Handled in Orca', '已在 Orca 端处理')
+        }))
+        this.releaseRequest(requestId)
+        this.env.emitSnapshot()
+        return
+      }
       const auth = authorizeRecordDelivery(this.deliveryEnv(), record)
       if (!auth.ok || auth.bot.appId !== record.appId ||
           (record.pairedOwnerOpenId && record.pairedOwnerOpenId !== auth.ownerState.ownerOpenId)) {

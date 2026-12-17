@@ -21,13 +21,13 @@ function turnCard(req: RequestSummary, current: boolean) {
   return (
     <Box key={req.requestId} padding="sm" border radius="md" background={current ? 'accent' : 'card'}>
       <Stack gap="xs">
-        <Row justify="between" align="center" gap="xs">
-          <Row gap="xs" align="center" wrap>
-            <Badge tone={badge.tone}>{badge.label}</Badge>
-            <Text size="xs" weight="semibold" truncate>{req.kind === 'notify' ? req.botName : `${req.senderName} · ${senderRoleLabel(req.senderRole)}`}</Text>
-            <Text size="xs" muted>{sceneLabel(req)}</Text>
-          </Row>
-          <Text size="xs" muted><RelativeTime at={req.createdAt} format="short" /></Text>
+        <Row justify="between" align="center" gap="xs" wrap>
+          <Badge tone={badge.tone}>{badge.label}</Badge>
+          <Text size="xs" muted truncate><RelativeTime at={req.createdAt} format="short" /></Text>
+        </Row>
+        <Row gap="xs" align="center" wrap>
+          <Text size="xs" weight="semibold" truncate>{req.kind === 'notify' ? req.botName : `${req.senderName} · ${senderRoleLabel(req.senderRole)}`}</Text>
+          <Text size="xs" muted>{sceneLabel(req)}</Text>
         </Row>
         {req.promptFull ?? req.promptSummary ? <Text size="xs">{req.promptFull ?? req.promptSummary}</Text> : null}
         {req.errorMessage ? (
@@ -54,9 +54,9 @@ export function ConversationView(props: { snapshot: BridgeSnapshot }) {
 
   return (
     <Stack gap="sm">
-      <Row justify="between" align="center" gap="xs">
+      <Row justify="between" align="center" gap="xs" wrap>
         <Button size="xs" variant="ghost" onPress={goBackToRoot}>{tr('← Activity', '← 动态')}</Button>
-        <Row gap="xs" align="center">
+        <Row gap="xs" align="center" wrap>
           {hasLocalBot ? (
             <Button size="xs" variant="outline" icon="folder" onPress={() => openBotWorkspace(req.targetBot)}>
               {tr('Open bot workspace', '打开 Bot 工作区')}
@@ -82,7 +82,7 @@ export function ConversationView(props: { snapshot: BridgeSnapshot }) {
         <Stack gap="xs">
           <Text size="xs" weight="medium">{tr('Group relay · {0}', '群聊接力链 · {0}', formatRelayTotals(relayTotals))}</Text>
           {relayHops.map((hop, idx) => (
-            <Row key={hop.requestId} justify="between" align="center" gap="xs">
+            <Row key={hop.requestId} justify="between" align="center" gap="xs" wrap>
               <Text size="xs" muted truncate>{`${idx + 1}. ${hop.targetBot}${hop.requestId === req.requestId ? tr('(current)', '（当前）') : ''}`}</Text>
               <Text size="xs" muted>
                 {hop.usage

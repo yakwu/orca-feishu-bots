@@ -44,6 +44,7 @@ import type { BridgeStore } from './store'
 import { buildUsageReport, queryRequests, toRequestSummary } from './usage-rollup'
 import type { UsageTracker } from './usage-tracker'
 import { createKeyedSerialQueue, createSerialQueue, errText, unrefTimer } from './utils'
+import { NeedsYou, type QuestionOptions } from './needs-you'
 import type { BotDispatcher } from './webhook'
 
 export type { IncomingResult } from './request-engine'
@@ -64,6 +65,7 @@ export interface SecretStore {
 }
 export type FeishuClientFactory = (bot: BotProfile, appSecret: string) => FeishuClient
 export interface BotManagerOptions {
+  questions?: QuestionOptions
   attachmentRoot?: string
   store: BridgeStore; secrets: SecretStore; dispatcher: BotDispatcher; getSettings: () => GlobalSettings
   clientFactory?: FeishuClientFactory; discoverLocalOrcaBots?: () => Promise<LocalOrcaBot[]>
@@ -114,6 +116,7 @@ export class BotManager {
   private readonly withBotLifecycleLock = createKeyedSerialQueue()
   private readonly attributingIds = new Set<string>()
   private localOrcaBots: LocalOrcaBot[] = []
+  private readonly questions?: NeedsYou
   private readonly engine: RequestEngine
   private disposed = false
   private usageGeneration = 0
@@ -138,13 +141,25 @@ export class BotManager {
       getClient: (id) => this.runtimes.get(id)?.client ?? null,
       updateClientStatus: (id, status) => { const rt = this.runtimes.get(id); if (rt) rt.status = status },
       serializeGuard: (fn) => this.serializeGuard(fn), emitSnapshot: () => this.emitSnapshot(),
-      onRequestSettled: (requestId) => this.scheduleUsageAttribution(requestId),
+      checkDecision: opts.questions ? record => this.questions!.checkDecision(record) : undefined,
+      onRequestSettled: (requestId) => {
+        const request = this.store.getRequest(requestId)
+        if (request?.undispatchedQuestionKey) this.questions?.release(request)
+        else this.scheduleUsageAttribution(requestId)
+        if (request) this.questions?.poll(request.targetBot)
+      },
       onNotify: opts.onNotify, now: this.now, log: this.log
+    })
+    if (opts.questions) this.questions = new NeedsYou({
+      ...opts.questions, store: this.store, log: this.log,
+      client: id => this.runtimes.get(id)?.client,
+      submit: (...args) => this.engine.submitDecision(...args)
     })
   }
 
   async initialize(): Promise<void> {
     await this.store.load()
+    await this.questions?.start()
     const bots = this.store.listBots()
     await Promise.all(bots.map((bot) => this.refreshSecretPresence(bot.id)))
     await this.engine.reconcileTimers()
@@ -161,6 +176,7 @@ export class BotManager {
 
   async dispose(): Promise<void> {
     this.disposed = true
+    this.questions?.stop()
     this.usageGeneration++
     if (this.snapshotTimer) { clearTimeout(this.snapshotTimer); this.snapshotTimer = null }
     this.cancelStartupUsageTimer()
@@ -412,6 +428,7 @@ export class BotManager {
           if (status.state === 'connected' && !wasConnected) {
             wasConnected = true
             this.engine.resumeQueue()
+            this.questions?.poll()
             void this.engine.flushPendingDeliveries(bot.id).catch((err) => this.log(`flushPendingDeliveries(${bot.id}) error: ${errText(err)}`))
           } else if (status.state !== 'connected') wasConnected = false
         },
@@ -419,7 +436,8 @@ export class BotManager {
           if (this.runtimes.get(bot.id)?.client === client && action.appId === bot.appId) {
             await this.engine.handleStop(bot.id, action)
           }
-        }
+        },
+        this.questions && (action => this.questions!.click(bot.id, action))
       )
     } catch (err) { await cleanup(); throw err }
     if (this.isStaleConnect(bot.id, gen)) return cleanup()

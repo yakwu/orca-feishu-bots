@@ -93,6 +93,7 @@ export interface RequestEngineEnv {
   updateClientStatus: (botId: string, status: BotConnectionSnapshot) => void
   serializeGuard: <T>(fn: () => Promise<T>) => Promise<T>
   emitSnapshot: () => void
+  checkDecision?: (record: BridgeRequestRecord) => Promise<boolean>
   onRequestSettled?: (requestId: string) => void
   onNotify?: (title: string, body: string) => void
   now: () => number
@@ -288,8 +289,27 @@ export class RequestEngine {
     return { conv, threadMode, threadId }
   }
 
+  async submitDecision(bot: BotProfile, targetBot: string, messageId: string, text: string, questionKey: string, source?: BridgeRequestRecord) {
+    const owner = this.env.store.getOwnerState(bot.id)
+    if (!owner.ownerOpenId || !owner.ownerDmChatId || this.disposed) throw new Error('Owner unavailable')
+    const now = this.env.now()
+    const { record, timeoutMs } = this.buildRequestRecord({
+      messageId, chatId: source?.chatId ?? owner.ownerDmChatId, chatType: source?.chatType ?? 'p2p',
+      threadId: source?.threadId, senderOpenId: owner.ownerOpenId, senderType: 'user',
+      messageType: 'interactive', rawContent: '', text, mentions: [], createTimeMs: now
+    }, { targetBot, routeExplicit: true, promptText: text }, bot, owner, now)
+    if (source) {
+      record.conversationKey = source.conversationKey
+      record.queued.threadOrRootId = this.env.store.getBinding(source.conversationKey)?.threadOrRootId ?? record.queued.threadOrRootId
+    }
+    await this.env.store.saveRequest({ ...record, queued: { ...record.queued, questionKey } })
+    this.scheduleTimeout(record.requestId, CONTEXT_LIMITS.timeoutMs + timeoutMs)
+    this.env.emitSnapshot()
+    this.resumeQueue()
+  }
+
   private buildRequestRecord(
-    msg: FeishuIncomingMessage, decision: DispatchDecision, bot: BotProfile, ownerState: OwnerPairingState, currentNow: number
+    msg: FeishuIncomingMessage, decision: Pick<DispatchDecision, 'targetBot' | 'routeExplicit' | 'promptText'>, bot: BotProfile, ownerState: OwnerPairingState, currentNow: number
   ) {
     const timeoutMs = Math.max(5, this.env.getSettings().requestTimeoutSec) * 1000
     const { conv, threadMode, threadId } = this.resolveConversation(bot, decision.targetBot, msg)
@@ -391,6 +411,7 @@ export class RequestEngine {
         if (this.env.getClient(r.botId)?.getStatus().state !== 'connected') continue
         counts.set(target, count + 1)
         const task = this.dispatchQueued(r).catch(async err => {
+          if (this.disposed && r.queued?.questionKey) return { handled: true, requestId, reason: 'queued' }
           this.env.log('dispatch failed: ' + errText(err))
           await this.handleBotFail({ requestId, error: tr('Dispatch failed', '派发失败') })
             .catch(error => this.env.log(errText(error)))
@@ -420,9 +441,23 @@ export class RequestEngine {
       if (prepared.lazyContext) this.storeLazyContext(requestId, prepared.lazyContext)
     }
     const timeoutMs = Math.max(5, this.env.getSettings().requestTimeoutSec) * 1000
+    // 在排队和上下文准备完成后再查一次。复核期间允许停止和超时，入锁后重新检查请求状态。
+    if (queued.questionKey && !this.env.checkDecision) throw new Error('Question verification unavailable')
+    const needsCheck = queued.questionKey || queued.messageType === 'interactive'
+    const currentQuestion = needsCheck && this.env.checkDecision ? await this.env.checkDecision(record) : true
     const webhookUrl = await this.withRequestLock(requestId, async () => {
       const current = this.env.store.getRequest(requestId)
       if (this.disposed || this.cancelling.has(requestId) || !current?.queued || current.deadlineAt <= this.env.now()) return
+      if (!currentQuestion) {
+        const at = this.env.now()
+        await this.env.store.updateRequest(requestId, cur => ({
+          ...cur, status: 'posted', outcome: 'completed', completedAt: at, postedAt: at, updatedAt: at,
+          finalAnswer: tr('Handled in Orca', '已在 Orca 端处理')
+        }))
+        this.releaseRequest(requestId)
+        this.env.emitSnapshot()
+        return
+      }
       const auth = authorizeRecordDelivery(this.deliveryEnv(), record)
       if (!auth.ok || auth.bot.appId !== record.appId ||
           (record.pairedOwnerOpenId && record.pairedOwnerOpenId !== auth.ownerState.ownerOpenId)) {
@@ -1070,17 +1105,26 @@ export class RequestEngine {
     if (!existing || existing.kind === 'notify') return { ok: false, code: 'not_found', message: tr('Unknown request_id: {0}', '请求 ID 无效：{0}', requestId) }
     if (existing.queued && outcome === 'completed') return alreadySettledOutcome(existing)
     if (existing.outcome === 'timeout' && outcome !== 'timeout' && !existing.deliveredLate) {
-      return deliverLateResult(this.deliveryEnv(), this.lateDeliveries, existing, outcome, detail(existing))
+      const result = await deliverLateResult(this.deliveryEnv(), this.lateDeliveries, existing, outcome, detail(existing))
+      if (result.ok) this.env.onRequestSettled?.(requestId)
+      return result
     }
     if (existing.status === 'posted' || existing.outcome) return alreadySettledOutcome(existing)
 
     const completedAt = this.env.now(), { finalAnswer, errorMessage } = detail(existing)
     const staged = await this.env.store.updateRequest(requestId, (cur) => ({
       ...cur, status: outcome, outcome, finalAnswer: finalAnswer ?? cur.finalAnswer,
+      // 只有仍持有持久化队列项的失败才能安全重投。出队后网络结果可能未知。
+      ...(cur.queued?.questionKey ? { undispatchedQuestionKey: cur.queued.questionKey, status: 'posted' as const, postedAt: completedAt } : {}),
       errorMessage: errorMessage ?? cur.errorMessage, completedAt, updatedAt: completedAt
     }))
     if (!staged) return { ok: false, code: 'not_found', message: tr('Unknown request_id: {0}', '请求 ID 无效：{0}', requestId) }
     this.releaseRequest(requestId)
+    if (staged.undispatchedQuestionKey) {
+      this.env.onRequestSettled?.(requestId)
+      this.env.emitSnapshot()
+      return { ok: true }
+    }
     if (outcome === 'timeout' || outcome === 'failed') {
       this.env.onNotify?.(tr('Feishu Bots request: {0}', 'Feishu Bots 请求{0}', outcome === 'timeout' ? tr('Timed out', '超时') : tr('Failed', '失败')), `${staged.requestId}: ${staged.errorMessage ?? ''}`.slice(0, 140))
     }

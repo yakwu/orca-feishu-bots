@@ -6,7 +6,7 @@ import type { BotConnectionSnapshot } from '../types'
 import { describeMessageContent } from './context'
 import { BotInfoTracker, FeishuOpenApiClient, type BotInfoTrackerOptions, type FeishuOpenApiOptions } from './openapi'
 import { FRAME_METHOD_CONTROL, FRAME_METHOD_DATA, FrameFragmentAssembler, getFrameHeader, marshalPbbp2Frame, unmarshalPbbp2Frame } from './pbbp2'
-import type { FeishuBotInfo, FeishuClient, FeishuIncomingMessage, FeishuMessageHandler, FeishuStatusHandler, FeishuStopHandler } from './types'
+import type { FeishuBotInfo, FeishuClient, FeishuIncomingMessage, FeishuMessageHandler, FeishuStatusHandler, FeishuStopHandler, QuestionHandler } from './types'
 
 export interface FeishuWsClientOptions extends FeishuOpenApiOptions {
   minBackoffMs?: number; maxBackoffMs?: number; jitterMaxMs?: number; random?: () => number
@@ -18,7 +18,7 @@ interface FeishuEventEnvelope {
   event?: {
     operator?: { open_id?: string }
     context?: { open_message_id?: string }
-    action?: { value?: { action?: string; requestId?: string } }
+    action?: { value?: { action?: string; requestId?: string; choice?: number }; form_value?: Record<string, unknown> }
     sender?: { sender_id?: { open_id?: string; union_id?: string }; sender_type?: string }
     message?: {
       message_id?: string; root_id?: string; parent_id?: string; thread_id?: string; create_time?: string
@@ -66,6 +66,7 @@ export class FeishuWsClient extends FeishuOpenApiClient implements FeishuClient 
   private readonly jitterMaxMs: number
   private readonly random: () => number
   private status: BotConnectionSnapshot = { state: 'offline', since: Date.now(), botInfoStatus: 'idle', botInfoRetryCount: 0 }
+  private onQuestion?: QuestionHandler
   private onStop?: FeishuStopHandler
   private onMessage?: FeishuMessageHandler
   private onStatus?: FeishuStatusHandler
@@ -104,7 +105,8 @@ export class FeishuWsClient extends FeishuOpenApiClient implements FeishuClient 
     this.onStatus?.(this.getStatus())
   }
 
-  async start(onMessage: FeishuMessageHandler, onStatus?: FeishuStatusHandler, onStop?: FeishuStopHandler): Promise<void> {
+  async start(onMessage: FeishuMessageHandler, onStatus?: FeishuStatusHandler, onStop?: FeishuStopHandler, onQuestion?: QuestionHandler): Promise<void> {
+    this.onQuestion = onQuestion
     this.onStop = onStop
     this.onMessage = onMessage; this.onStatus = onStatus
     if (this.running) return
@@ -205,23 +207,27 @@ export class FeishuWsClient extends FeishuOpenApiClient implements FeishuClient 
 
     const startMs = Date.now()
     this.status.lastEventAt = startMs
-    const sendAck = (code: number): void => {
+    const sendAck = (code: number, toast?: ReturnType<QuestionHandler>): void => {
       if (ws.readyState !== WebSocket.OPEN) return
       ws.send(marshalPbbp2Frame({
         ...frame, headers: [...frame.headers, { key: 'biz_rt', value: String(Date.now() - startMs) }],
-        payload: textEncoder.encode(JSON.stringify({ code, headers: null, data: null }))
+        payload: textEncoder.encode(JSON.stringify({ code, headers: null, data: toast ? Buffer.from(JSON.stringify({ toast })).toString('base64') : null }))
       }))
     }
 
     const envelope = parseEnvelope(payload)
     if (envelope?.header?.event_type === 'card.action.trigger') {
       // 先确认回调，存储和卡片更新可能超过飞书的三秒时限。
-      sendAck(200)
       const appId = envelope.header.app_id
       const event = envelope.event
       const messageId = event?.context?.open_message_id
       const operatorOpenId = event?.operator?.open_id
       const value = event?.action?.value
+      if (value?.action === 'needs-you' && this.onQuestion && appId && messageId && operatorOpenId) {
+        sendAck(200, this.onQuestion({ appId, messageId, operatorOpenId, choice: value.choice, form: event?.action?.form_value }))
+        return
+      }
+      sendAck(200)
       if (value?.action === 'stop' && typeof value.requestId === 'string' && value.requestId &&
           typeof appId === 'string' && appId && typeof messageId === 'string' && messageId &&
           typeof operatorOpenId === 'string' && operatorOpenId) {

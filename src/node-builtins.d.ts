@@ -87,6 +87,10 @@ declare module 'node:http' {
 }
 
 declare module 'node:fs' {
+  export function openSync(path: string, flags: 'wx+', mode: number): number
+  export function unlinkSync(path: string): void
+  export function closeSync(fd: number): void
+  export function readSync(fd: number, buffer: Uint8Array, offset: number, length: number, position: number): number
   export const constants: { O_RDONLY: number; O_NOFOLLOW: number; O_NONBLOCK: number }
 }
 
@@ -167,8 +171,15 @@ declare module 'node:readline' {
 }
 
 declare module 'node:child_process' {
+  export function spawn(command: string, args: string[], options: {
+    detached: true; stdio: ['ignore', number, 'ignore']; windowsHide: boolean
+  }): {
+    once(event: 'error', listener: (err: Error) => void): void
+    once(event: 'exit', listener: (code: number | null) => void): void
+    unref(): void
+  }
   export function execFile(
-    command: string, args: string[], options: { timeout: number; windowsHide: boolean; maxBuffer?: number },
+    command: string, args: string[], options: { timeout: number; windowsHide: boolean; maxBuffer?: number; signal?: AbortSignal },
     callback: (error: Error | null, stdout: string) => void
   ): void
   export interface ChildProcessWithoutNullStreams {

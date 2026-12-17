@@ -107,6 +107,8 @@ curl -fsSL https://raw.githubusercontent.com/yakwu/orca-feishu-bots/main/scripts
 
 ### 升级与卸载
 
+插件每 4 小时联网检查更新，社区市场安装会通过 `orca --version` 筛选目录中的兼容版本，Git 标签安装会查询 GitHub 上的最高稳定标签。点击面板右上角的「更新」会调用 `orca plugin update yakwu.feishu-bots --json` 安装更新。
+
 ```bash
 # 升级插件
 orca plugin update yakwu.feishu-bots --json

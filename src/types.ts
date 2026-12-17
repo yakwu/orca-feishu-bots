@@ -455,7 +455,14 @@ export interface RegistrationSnapshot {
   errorCode?: Exclude<AppRegistrationErrorCode, 'cancelled'> | 'unknown'
 }
 
+export interface PluginUpdate {
+  reason?: 'timeout' | 'network' | 'launch' | 'invalid' | 'failed'
+  latestVersion: string
+  status: 'available' | 'updating' | 'approval' | 'failed'
+}
+
 export interface SetupSnapshot {
+  update?: PluginUpdate
   pluginDir: string | null
   mcpBridgePath: string | null
   pluginDirSource: 'module' | 'cwd' | 'unresolved'

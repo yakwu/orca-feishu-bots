@@ -5,6 +5,7 @@ import type { Disposable, OrcaWorkerApi } from 'orca/worker'
 import { defaultRuntimeDescriptorPath, LocalCallbackServer } from './bridge/callback-server'
 import { BotManager, type FeishuClientFactory } from './core/bot-manager'
 import { PanelDraftStore } from './core/draft-store'
+import { createUpdater } from './core/plugin-update'
 import { findBotHomeWorkspace } from './core/orca-bots'
 import {
   currentModuleUrl,
@@ -152,6 +153,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         ? null
         : new UsageTracker({ now, log })
 
+  const updater = createUpdater(() => manager.emitSnapshot({ immediate: true }))
   const manager = new BotManager({
     questions: process.env.ORCA_FEISHU_BOTS_RUNTIME === 'none' || testOverrides ? undefined : {
       reader: localItems, cards: new BoundedCollection(storage, 'feishu-bots:needs-you:v1')
@@ -161,7 +163,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     usageTracker,
     startupUsageRefreshDelayMs: testOverrides?.startupUsageRefreshDelayMs,
     getRegistrationSnapshot: () => ({ ...registrationState }),
-    getSetupSnapshot: () => ({ ...pluginDirInfo, callbackUrl: callbackServer?.getCallbackUrl() ?? undefined }),
+    getSetupSnapshot: () => ({ ...pluginDirInfo, update: updater.state, callbackUrl: callbackServer?.getCallbackUrl() ?? undefined }),
     onSnapshotChanged: (snap) => { panels.post('bridge.snapshot', snap); updateStatusBar(snap) },
     onNotify: (title, body) => void orca.host.call('notifications.show', { title, body }).catch(() => undefined),
     now, log
@@ -276,6 +278,12 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     panels.handle(method, (async (input: never) => { await fn(input); return manager.getSnapshot() }) as never)
 
   disposables.push(
+    panels.handle('bridge.updatePlugin', () => {
+      void updater.update().then(outcome => {
+        if (!disposed && outcome) log('Plugin update: ' + outcome)
+      })
+      return { ok: true as const }
+    }),
     panels.handle('bridge.getSnapshot', async input => {
       const language = localeLanguage(input?.locale)
       if (language && language !== hostLanguage) {
@@ -406,6 +414,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   await startCallbackServer(settings.callbackPort).catch((err) => log(`callback server start failed: ${errText(err)}`))
   await draftStore.load()
   await manager.initialize()
+  if (pluginDirInfo.pluginDir) updater.start(pluginDirInfo.pluginDir)
 
   const timeoutSweepTimer = unrefTimer(setInterval(() => {
     void manager.sweepTimeouts().catch((err) => log(`periodic timeout sweep failed: ${errText(err)}`))
@@ -414,6 +423,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   activeDispose = async () => {
     disposed = true
     clearInterval(timeoutSweepTimer)
+    updater.stop()
     cancelRegistration()
     for (const d of disposables) d.dispose()
     if (callbackServer) { await callbackServer.stop().catch(() => undefined); callbackServer = null }

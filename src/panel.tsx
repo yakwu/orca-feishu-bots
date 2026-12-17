@@ -16,6 +16,7 @@ import {
   setActiveTab,
   setupPanelState,
   snapshotAtom,
+  updatePlugin,
   type PanelTab
 } from './panel/state'
 import { NoticeBanner } from './panel/subpage'
@@ -33,6 +34,7 @@ export default function FeishuBotsPanel() {
   if (!snap) return <Stack gap="sm" align="center"><Spinner label={tr('Loading Feishu Bots', '正在加载 Feishu Bots 状态')} /></Stack>
 
   const selectedBot = snap.bots.find((b) => b.id === selectedId) ?? snap.bots[0] ?? null
+  const update = snap.setup.update
   const { totalBots, connectedBots } = snap.stats
   const onlineTone = totalBots === 0 ? 'neutral' : connectedBots === totalBots ? 'success' : 'warning'
   const retainedCount = snap.stats.retainedRequests ?? snap.recentRequests.length
@@ -81,6 +83,15 @@ export default function FeishuBotsPanel() {
           <Badge tone={onlineTone}>{tr('{0}/{1} online', '{0}/{1} 在线', connectedBots, totalBots)}</Badge>
         </Row>
         <Row gap="xs" align="center">
+          {update && (
+            <Button size="xs" variant="outline" tone={update.status === 'failed' ? 'danger' : 'accent'}
+              disabled={update.status === 'updating' || update.status === 'approval'} onPress={updatePlugin}>
+              {update.status === 'updating' ? tr('Updating…', '更新中…')
+                : update.status === 'approval' ? tr('Approve in Orca plugin settings', '请前往 Orca 插件设置审批')
+                : update.status === 'failed' ? tr('Update failed. Retry', '更新失败，重试')
+                : tr('Update v{0}', '更新 v{0}', update.latestVersion)}
+            </Button>
+          )}
           <IconButton icon="add" label={tr('Add bot', '添加机器人')} tooltip={tr('Add bot', '添加机器人')} size="xs" variant="ghost" onPress={() => openAddView()} />
           <IconButton icon="settings" label={tr('Data and connections', '数据与连接工具')} tooltip={tr('Data and connections', '数据与连接工具')} size="xs" variant="ghost" onPress={openToolsView} />
         </Row>

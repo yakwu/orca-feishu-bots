@@ -167,6 +167,13 @@ declare module 'node:readline' {
 }
 
 declare module 'node:child_process' {
+  export function spawn(command: string, args: string[], options: {
+    detached: true; stdio: 'ignore'; windowsHide: boolean
+  }): {
+    once(event: 'error', listener: (err: Error) => void): void
+    once(event: 'exit', listener: (code: number | null) => void): void
+    unref(): void
+  }
   export function execFile(
     command: string, args: string[], options: { timeout: number; windowsHide: boolean; maxBuffer?: number },
     callback: (error: Error | null, stdout: string) => void

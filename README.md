@@ -26,6 +26,8 @@ curl -fsSL https://raw.githubusercontent.com/yakwu/orca-feishu-bots/main/scripts
 
 The plugin uses `storage:own`, `secrets:own`, `settings:own` and `notifications:show` for plugin data, encrypted credentials, preferences and notifications. **Open bot workspace** uses `workspace:read` and `workspace:write` to find and open the workspace for `~/.orca/bots/<dir>`.
 
+Community catalog and Git release tag installs check the community catalog or GitHub for a stable release every four hours. Clicking **Update** in the panel runs `orca plugin update yakwu.feishu-bots --json` to install it.
+
 ```bash
 orca plugin update yakwu.feishu-bots --json
 orca plugin uninstall yakwu.feishu-bots --json

@@ -55,6 +55,7 @@ export interface StartRegistrationInput extends Partial<Pick<BotCoreFields, 'nam
 
 declare module 'orca' {
   interface PluginRequests {
+    'bridge.updatePlugin': { input: undefined; output: { ok: true } }
     'bridge.getSnapshot': { input: { locale: string } | undefined; output: BridgeSnapshot }
     'orcaBots.refresh': { output: BridgeSnapshot }
     'bot.create': { input: CreateBotInput; output: BridgeSnapshot }

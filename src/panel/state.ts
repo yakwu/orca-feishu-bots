@@ -466,6 +466,10 @@ async function rpcAction<T>(
   }
 }
 
+export async function updatePlugin(): Promise<void> {
+  await rpcAction(() => plugin.request('bridge.updatePlugin'))
+}
+
 const snapRpc = (call: () => Promise<BridgeSnapshot>, success?: string, after?: (s: BridgeSnapshot) => Promise<void> | void) =>
   rpcAction(call, { success, applySnap: (s) => s, after })
 

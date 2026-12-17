@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { orcaCommand } from './orca-command'
 import { questionCard, type Decision, type Question } from '../feishu/needs-you'
 import type { FeishuClient, QuestionAction, QuestionHandler } from '../feishu/types'
 import { tr } from '../i18n'
@@ -28,13 +29,9 @@ export interface ItemReader {
   show(number: number): Promise<Detail>
 }
 
-const defaultCli = process.platform === 'darwin' ? '/Applications/Orca.app/Contents/Resources/bin/orca'
-  : process.platform === 'linux' ? 'orca-ide' : 'orca'
-
 function cli<T>(...args: string[]): Promise<T> {
   return new Promise((resolve, reject) => {
-    const command = process.env.ORCA_CLI_COMMAND || defaultCli
-    execFile(command, [...args, '--json'], { timeout: 8000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => {
+    execFile(orcaCommand(), [...args, '--json'], { timeout: 8000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => {
       if (!error) {
         try {
           const response = JSON.parse(stdout)

@@ -155,6 +155,36 @@ afterEach(async () => {
 })
 
 describe('Feishu Bots declarative panel (MECE 2-Tab + iOS Push/Pop IA)', () => {
+  test('shows the plugin update action only when needed and localizes each status', async () => {
+    const snap = makeSnapshot()
+    let calls = 0
+    const host = mockHost({ requests: {
+      ...createMockDraftHandlers().requests,
+      'bridge.getSnapshot': () => snap,
+      'bridge.updatePlugin': () => { calls++; return { ok: true as const } }
+    } })
+    panel = await mount(panelModule, { host })
+    assert.ok(!panel.find({ role: 'button', text: '更新 v1.2.3' }))
+    for (const [status, zh, en] of [
+      ['available', '更新 v1.2.3', 'Update v1.2.3'],
+      ['updating', '更新中…', 'Updating…'],
+      ['approval', '请前往 Orca 插件设置审批', 'Approve in Orca plugin settings'],
+      ['failed', '更新失败，重试', 'Update failed. Retry']
+    ] as const) {
+      const setup = { ...snap.setup, update: { status, latestVersion: '1.2.3' } }
+      await panel.post('bridge.snapshot', { ...snap, setup })
+      const button = panel.find({ role: 'button', text: zh })
+      assert.ok(button)
+      if (status === 'updating' || status === 'approval') assert.equal(button.disabled, true)
+      else await panel.press({ role: 'button', text: zh })
+      await panel.post('bridge.snapshot', { ...snap, setup, settings: { ...snap.settings, language: 'en' } })
+      assert.ok(panel.find({ role: 'button', text: en }))
+    }
+    assert.equal(calls, 2)
+    await panel.post('bridge.snapshot', snap)
+    assert.ok(!panel.find({ role: 'button', text: '更新失败，重试' }))
+  })
+
   test('uses the panel locale immediately and sends it with the handshake', async () => {
     const snap = makeSnapshot()
     snap.settings.language = 'auto'

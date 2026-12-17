@@ -13,6 +13,7 @@ import type {
   FeishuMessageItem,
   MediaMessage,
   FeishuStopHandler,
+  QuestionHandler,
   FeishuStatusHandler
 } from '../feishu/types'
 import { DEFAULT_GLOBAL_SETTINGS, type BotConnectionSnapshot } from '../types'
@@ -90,6 +91,7 @@ class MemorySecrets implements SecretStore {
 
 class MockFeishuClient implements FeishuClient {
   status: BotConnectionSnapshot
+  onQuestion?: QuestionHandler
   onStop?: FeishuStopHandler
   onStatus?: FeishuStatusHandler
   replies: Array<{ kind: 'card' | 'text'; messageId: string; replyInThread: boolean; text?: string; card?: Record<string, unknown> }> = []
@@ -123,7 +125,8 @@ class MockFeishuClient implements FeishuClient {
     }
   }
 
-  async start(_onMessage: FeishuMessageHandler, onStatus?: FeishuStatusHandler, onStop?: FeishuStopHandler): Promise<void> {
+  async start(_onMessage: FeishuMessageHandler, onStatus?: FeishuStatusHandler, onStop?: FeishuStopHandler, onQuestion?: QuestionHandler): Promise<void> {
+    this.onQuestion = onQuestion
     this.onStop = onStop
     this.onStatus = onStatus
     this.status = { ...this.status, state: 'connected', since: Date.now() }
@@ -230,6 +233,148 @@ test('group membership never grants DM, local command, unpaired, or mention-free
 
 beforeEach(() => setLanguage('zh-CN'))
 afterEach(() => setLanguage('en'))
+
+describe('Needs you', () => {
+  const choice = { question: '发布吗？', replies: [{ label: '发布', recommended: true }, { label: '等待' }] }
+  async function setup(decisions: { question: string; replies?: { label: string }[] }[], group = false, session = 'session') {
+    const storage = new MemoryStorage()
+    const store = new BridgeStore(storage)
+    const client = new MockFeishuClient('ou_bot')
+    const calls: BotDispatchPayload[] = []
+    const item = { uid: 'uid7', number: 7, title: '版本', status: 'needs_you', chat: { id: 'session' },
+      question: { eventId: 'e1', text: '填写说明', decisions } }
+    let requestId = '', shows = 0, lists = 0
+    const secrets = new MemorySecrets()
+    const createManager = () => new BotManager({
+      store, clientFactory: () => client, secrets, getSettings: () => DEFAULT_GLOBAL_SETTINGS,
+      dispatcher: { dispatch: async payload => { calls.push(payload); return { accepted: true } } },
+      questions: {
+        cards: new BoundedCollection(storage, 'questions'),
+        reader: {
+          list: async () => { lists++; return [item, item] },
+          show: async () => {
+            shows++
+            const at = store.getRequest(requestId)?.createdAt ?? 1
+            return { item, events: [{ id: 'e1', at, data: { ask: { context: '上下文' } } }] }
+          },
+          runs: async () => [{ chatSessionId: session, event: { subject: requestId }, startedAt: 1 }]
+        }
+      }
+    })
+    const manager = createManager()
+    await manager.initialize()
+    const bot = await manager.createBot({ name: 'Demo', appId: 'cli_demo', appSecret: 'mock', targetBot: 'WorkBot',
+      webhookUrl: 'https://hooks.local/mock', allowedChatIds: 'oc_group', groupReplyMode: 'thread', groupTriggerPolicy: 'all-members' })
+    await store.saveOwnerState(bot.id, { ownerOpenId: 'ou_owner_1', ownerDmChatId: 'oc_dm_1' })
+    if (group) {
+      const request = await manager.handleIncomingMessage(bot.id, makeMsg({ chatId: 'oc_group', chatType: 'group',
+        messageId: 'anchor', text: '@bot hello', mentions: [{ key: '@bot', openId: 'ou_bot', name: 'Demo' }] }))
+      requestId = request.requestId!
+      await manager.handleBotComplete({ requestId, answer: 'done' })
+    } else await manager.connectBot(bot.id)
+    await until(() => client.sentCards.length + client.replies.length >= (group ? 2 : 1))
+    const action = { appId: bot.appId, messageId: group ? 'reply_2' : 'sent_1', operatorOpenId: 'ou_owner_1' }
+    return { client, manager, createManager, bot, store, calls, action, item, click: client.onQuestion!, shows: () => shows, lists: () => lists }
+  }
+
+  async function until(condition: () => boolean) {
+    for (let i = 0; i < 100 && !condition(); i++) await new Promise(resolve => setTimeout(resolve, 5))
+    assert.ok(condition())
+  }
+
+  test('私发、重连去重、单题推荐项、权限与连点保护，回复经正常 Webhook 和完成回调', async () => {
+    const f = await setup([choice])
+    try {
+      const { client, manager, bot, calls, action, click } = f
+      assert.deepEqual(client.sentCards[0].target, { receiveIdType: 'chat_id', receiveId: 'oc_dm_1' })
+      const card = JSON.stringify(client.sentCards[0].card)
+      assert.ok(card.includes('上下文') && card.includes('primary'))
+      await manager.connectBot(bot.id)
+      await until(() => f.lists() === 2)
+      assert.equal(client.sentCards.length, 1)
+      assert.equal(click({ ...action, operatorOpenId: 'ou_other', choice: 0 }).type, 'error')
+      assert.equal(f.shows(), 1)
+      click({ ...action, choice: 1 })
+      click({ ...action, choice: 0 })
+      await until(() => calls.length > 0 && client.patches.length > 0)
+      click({ ...action, choice: 0 })
+      assert.equal(f.shows(), 2)
+      assert.equal(calls.length, 1)
+      assert.equal(calls[0].sender_role, 'owner')
+      assert.equal(calls[0].target_bot, 'WorkBot')
+      for (const part of ['Item #7', '版本', 'session', 'e1', '发布吗？', '等待', '评论']) assert.ok(calls[0].text.includes(part))
+      assert.ok(!JSON.stringify(client.patches[0]).includes('button'))
+      assert.ok((await manager.handleBotComplete({ requestId: calls[0].request_id, answer: 'ok' })).ok)
+    } finally { await f.manager.dispose() }
+  })
+
+  test('重启恢复卡片，拒绝越界选项，同一 Item 的新问题可再次推送', async () => {
+    const f = await setup([choice])
+    await f.manager.dispose()
+    const next = f.createManager()
+    try {
+      await next.initialize()
+      await until(() => f.lists() === 2)
+      assert.equal(f.client.sentCards.length, 1)
+      f.client.onQuestion!({ ...f.action, choice: 9 })
+      await until(() => f.client.replies.length > 0)
+      assert.equal(f.calls.length, 0)
+      f.item.question.eventId = 'e2'
+      await next.connectBot(f.bot.id)
+      await until(() => f.client.sentCards.length === 2)
+    } finally { await next.dispose() }
+  })
+
+  test('群聊完成后按自动化会话回复原话题，多题确认时仅 Owner 可提交', async () => {
+    const f = await setup([choice, { question: '环境', replies: [{ label: '预览' }] }, { question: '补充' }], true)
+    try {
+      const { client, calls, action, click } = f
+      assert.equal(client.sentCards.length, 0)
+      assert.equal(client.replies[1].messageId, 'anchor')
+      assert.ok(client.replies[1].replyInThread)
+      const body = JSON.stringify(client.replies[1].card)
+      assert.ok(body.includes('select_static') && body.includes('input') && body.includes('确认提交'))
+      const form = { q0: '1', q1: '0', q2: '稍后联系' }
+      assert.equal(click({ ...action, form, operatorOpenId: 'ou_member' }).type, 'error')
+      click({ ...action, form })
+      await until(() => calls.length === 2)
+      assert.equal(calls[1].conversation_key, calls[0].conversation_key)
+      for (const part of ['等待', '预览', '稍后联系']) assert.ok(calls[1].text.includes(part))
+    } finally { await f.manager.dispose() }
+  })
+
+  test('最近群聊与 Item 会话不匹配时仅私发，撤销配对后拒绝提交', async () => {
+    const f = await setup([choice], true, 'other-session')
+    try {
+      assert.equal(f.client.sentCards[0].target.receiveId, 'oc_dm_1')
+      await f.manager.revokeOwnerPairing(f.bot.id)
+      assert.equal(f.click({ ...f.action, messageId: 'sent_2', choice: 0 }).type, 'error')
+      assert.equal(f.shows(), 1)
+    } finally { await f.manager.dispose() }
+  })
+
+  test('无选项时从表单接收自由回复', async () => {
+    const f = await setup([])
+    try {
+      assert.ok(JSON.stringify(f.client.sentCards[0]).includes('填写说明'))
+      f.click({ ...f.action, form: { q0: '改为明天' } })
+      await until(() => f.calls.length === 1)
+      assert.ok(f.calls[0].text.includes('改为明天'))
+    } finally { await f.manager.dispose() }
+  })
+
+  for (const changed of ['status', 'eventId']) test('Orca 端已处理，拒绝旧卡片：' + changed, async () => {
+    const f = await setup([choice])
+    try {
+      if (changed === 'status') f.item.status = 'done'
+      else f.item.question.eventId = 'e2'
+      f.click({ ...f.action, choice: 0 })
+      await until(() => f.client.patches.length === 1)
+      assert.ok(JSON.stringify(f.client.patches[0]).includes('已在 Orca 端处理'))
+      assert.equal(f.calls.length, 0)
+    } finally { await f.manager.dispose() }
+  })
+})
 
 describe('BoundedCollection & BridgeStore storage quota', () => {
   test('pages oversized collections across keys and reloads cleanly', async () => {

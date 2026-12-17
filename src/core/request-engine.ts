@@ -288,8 +288,27 @@ export class RequestEngine {
     return { conv, threadMode, threadId }
   }
 
+  async submitDecision(bot: BotProfile, targetBot: string, messageId: string, text: string, source?: BridgeRequestRecord) {
+    const owner = this.env.store.getOwnerState(bot.id)
+    if (!owner.ownerOpenId || !owner.ownerDmChatId || this.disposed) throw new Error('Owner unavailable')
+    const now = this.env.now()
+    const { record, timeoutMs } = this.buildRequestRecord({
+      messageId, chatId: source?.chatId ?? owner.ownerDmChatId, chatType: source?.chatType ?? 'p2p',
+      threadId: source?.threadId, senderOpenId: owner.ownerOpenId, senderType: 'user',
+      messageType: 'interactive', rawContent: '', text, mentions: [], createTimeMs: now
+    }, { targetBot, routeExplicit: true, promptText: text }, bot, owner, now)
+    if (source) {
+      record.conversationKey = source.conversationKey
+      record.queued.threadOrRootId = this.env.store.getBinding(source.conversationKey)?.threadOrRootId ?? record.queued.threadOrRootId
+    }
+    await this.env.store.saveRequest(record)
+    this.scheduleTimeout(record.requestId, CONTEXT_LIMITS.timeoutMs + timeoutMs)
+    this.env.emitSnapshot()
+    this.resumeQueue()
+  }
+
   private buildRequestRecord(
-    msg: FeishuIncomingMessage, decision: DispatchDecision, bot: BotProfile, ownerState: OwnerPairingState, currentNow: number
+    msg: FeishuIncomingMessage, decision: Pick<DispatchDecision, 'targetBot' | 'routeExplicit' | 'promptText'>, bot: BotProfile, ownerState: OwnerPairingState, currentNow: number
   ) {
     const timeoutMs = Math.max(5, this.env.getSettings().requestTimeoutSec) * 1000
     const { conv, threadMode, threadId } = this.resolveConversation(bot, decision.targetBot, msg)
@@ -1070,7 +1089,9 @@ export class RequestEngine {
     if (!existing || existing.kind === 'notify') return { ok: false, code: 'not_found', message: tr('Unknown request_id: {0}', '请求 ID 无效：{0}', requestId) }
     if (existing.queued && outcome === 'completed') return alreadySettledOutcome(existing)
     if (existing.outcome === 'timeout' && outcome !== 'timeout' && !existing.deliveredLate) {
-      return deliverLateResult(this.deliveryEnv(), this.lateDeliveries, existing, outcome, detail(existing))
+      const result = await deliverLateResult(this.deliveryEnv(), this.lateDeliveries, existing, outcome, detail(existing))
+      if (result.ok) this.env.onRequestSettled?.(requestId)
+      return result
     }
     if (existing.status === 'posted' || existing.outcome) return alreadySettledOutcome(existing)
 

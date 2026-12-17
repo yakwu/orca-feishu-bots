@@ -14,7 +14,8 @@ import {
   UNRESOLVED_PLUGIN_DIR,
   type PluginDirInfo
 } from './core/setup-guide'
-import { BridgeStore, toStrictJson, type KeyValueStorage } from './core/store'
+import { localItems } from './core/needs-you'
+import { BoundedCollection, BridgeStore, toStrictJson, type KeyValueStorage } from './core/store'
 import { UsageTracker } from './core/usage-tracker'
 import { createSerialQueue, errText, unrefTimer } from './core/utils'
 import { OrcaWebhookDispatcher, type BotDispatcher } from './core/webhook'
@@ -152,6 +153,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         : new UsageTracker({ now, log })
 
   const manager = new BotManager({
+    questions: process.env.ORCA_FEISHU_BOTS_RUNTIME === 'none' || testOverrides ? undefined : {
+      reader: localItems, cards: new BoundedCollection(storage, 'feishu-bots:needs-you:v1')
+    },
     store, secrets: orca.secrets, dispatcher, getSettings: () => settings,
     clientFactory: testOverrides?.clientFactory, discoverLocalOrcaBots: testOverrides?.discoverLocalOrcaBots,
     usageTracker,

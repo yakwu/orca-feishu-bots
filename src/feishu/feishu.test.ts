@@ -136,6 +136,7 @@ describe('pbbp2 frame codec & fragment reassembly', () => {
 describe('FeishuWsClient long connection, ACK & reconnect', () => {
   test('connects over loopback WS, sends ping, ACKs accepted events, and reconnects after close', async () => {
     const receivedAcks: number[] = []
+    const toasts: unknown[] = []
     let connections = 0
     const sockets: HttpUpgradeSocket[] = []
 
@@ -157,7 +158,8 @@ describe('FeishuWsClient long connection, ACK & reconnect', () => {
         const frame = unmarshalPbbp2Frame(parsed.payload)
         if (!frame) return
         if (frame.method === FRAME_METHOD_DATA && frame.payload) {
-          const ack = JSON.parse(new TextDecoder().decode(frame.payload)) as { code: number }
+          const ack = JSON.parse(new TextDecoder().decode(frame.payload)) as { code: number; data?: string }
+          if (ack.data) toasts.push(JSON.parse(Buffer.from(ack.data, 'base64').toString('utf8')))
           receivedAcks.push(ack.code)
         }
       })
@@ -204,6 +206,15 @@ describe('FeishuWsClient long connection, ACK & reconnect', () => {
           }))
         })
         setTimeout(() => socket.write(encodeWsBinary(stop)), 100)
+        const form = marshalPbbp2Frame({
+          ...unmarshalPbbp2Frame(stop)!, seqId: 3n,
+          payload: new TextEncoder().encode(JSON.stringify({
+            header: { event_type: 'card.action.trigger', app_id: 'cli_ws' },
+            event: { operator: { open_id: 'ou_2' }, context: { open_message_id: 'om_form' },
+              action: { value: { action: 'needs-you' }, form_value: { q0: '1' } } }
+          }))
+        })
+        setTimeout(() => socket.write(encodeWsBinary(form)), 180)
       }
     })
 
@@ -244,14 +255,21 @@ describe('FeishuWsClient long connection, ACK & reconnect', () => {
       }, undefined, async action => {
         actions.push(action)
         await new Promise<void>(() => {})
+      }, action => {
+        actions.push(action)
+        return { type: 'error', content: '仅 Owner 可提交' }
       })
-      for (let i = 0; i < 40 && (received.length === 0 || receivedAcks.length < 2); i++) {
+      for (let i = 0; i < 40 && (received.length === 0 || receivedAcks.length < 3); i++) {
         await new Promise((r) => setTimeout(r, 25))
       }
       assert.equal(received.length, 1)
       assert.equal(received[0].text, 'hello ws')
-      assert.deepEqual(receivedAcks, [200, 200])
-      assert.deepEqual(actions, [{ appId: 'cli_ws', messageId: 'om_card', operatorOpenId: 'ou_1', requestId: 'req_test' }])
+      assert.deepEqual(receivedAcks, [200, 200, 200])
+      assert.deepEqual(toasts, [{ toast: { type: 'error', content: '仅 Owner 可提交' } }])
+      assert.deepEqual(actions, [
+        { appId: 'cli_ws', messageId: 'om_card', operatorOpenId: 'ou_1', requestId: 'req_test' },
+        { appId: 'cli_ws', messageId: 'om_form', operatorOpenId: 'ou_2', choice: undefined, form: { q0: '1' } }
+      ])
       assert.equal(client.getStatus().botOpenId, 'ou_bot_1')
 
       // Drop first socket and verify automatic reconnect.

@@ -97,7 +97,7 @@ class MockFeishuClient implements FeishuClient {
   onStatus?: FeishuStatusHandler
   replies: Array<{ kind: 'card' | 'text'; messageId: string; replyInThread: boolean; text?: string; card?: Record<string, unknown> }> = []
   patches: Array<{ messageId: string; card: Record<string, unknown> }> = []
-  sentCards: Array<{ target: { receiveIdType: string; receiveId: string }; card: Record<string, unknown> }> = []
+  sentCards: Array<{ uuid?: string; target: { receiveIdType: string; receiveId: string }; card: Record<string, unknown> }> = []
   reactionsAdded: Array<{ messageId: string; emoji: string }> = []
   reactionsDeleted: Array<{ messageId: string; reactionId: string }> = []
   uploads: string[] = []
@@ -177,9 +177,9 @@ class MockFeishuClient implements FeishuClient {
     return { messageId: id, repliedInThread: params.replyInThread }
   }
 
-  async sendCard(params: { target: { receiveIdType: 'chat_id' | 'open_id'; receiveId: string }; card: Record<string, unknown> }) {
+  async sendCard(params: { uuid?: string; target: { receiveIdType: 'chat_id' | 'open_id'; receiveId: string }; card: Record<string, unknown> }) {
     const id = `sent_${this.msgSeq++}`
-    this.sentCards.push({ target: params.target, card: params.card })
+    this.sentCards.push(params)
     return { messageId: id }
   }
 
@@ -461,6 +461,53 @@ describe('Needs you', () => {
       await until(() => f.client.patches.length === 1)
       assert.equal(attempts, 2)
       assert.ok(JSON.stringify(f.client.patches[0]).includes('已提交'))
+      assert.equal(f.calls.length, 1)
+    } finally { await f.manager.dispose() }
+  })
+
+  test('派发前 Owner 换绑，作废旧请求并以新 UUID 向新 Owner 重投', async () => {
+    const f = await setup([choice])
+    try {
+      const first = await f.manager.handleIncomingMessage(f.bot.id, makeMsg())
+      f.click({ ...f.action, choice: 0 })
+      await until(() => f.client.patches.length === 1)
+      const queued = f.store.listRequests().find(r => r.messageId === f.action.messageId)!
+      await f.store.saveOwnerState(f.bot.id, { ownerOpenId: 'ou_new', ownerDmChatId: 'oc_new' })
+      await f.manager.handleBotComplete({ requestId: first.requestId!, answer: 'ok' })
+      await until(() => f.client.sentCards.length === 2)
+      assert.equal(f.store.getRequest(queued.requestId)?.outcome, 'failed')
+      assert.equal(f.calls.length, 1)
+      const [previous, replacement] = f.client.sentCards
+      assert.equal(replacement.target.receiveId, 'oc_new')
+      assert.ok(previous.uuid && replacement.uuid && previous.uuid !== replacement.uuid)
+      assert.equal(f.click({ ...f.action, choice: 0 }).type, 'error')
+      f.click({ ...f.action, operatorOpenId: 'ou_new', messageId: 'sent_3', choice: 1 })
+      await until(() => f.calls.length === 2)
+      assert.ok(f.calls[1].text.includes('等待'))
+    } finally { await f.manager.dispose() }
+  })
+
+  test('派发前 CLI 临时失败保留队列，重试恢复后只派发一次', async () => {
+    const f = await setup([choice])
+    try {
+      const show = f.reader.show
+      let attempts = 0
+      f.reader.show = async number => {
+        if (++attempts === 2) throw new Error('CLI unavailable')
+        return show(number)
+      }
+      f.click({ ...f.action, choice: 1 })
+      await until(() => attempts === 2)
+      const queued = f.store.listRequests().find(r => r.messageId === f.action.messageId)!
+      assert.ok(queued.queued?.questionKey)
+      f.click({ ...f.action, choice: 0 })
+      await until(() => f.calls.length === 1)
+      assert.equal(attempts, 3)
+      assert.equal(f.calls[0].request_id, queued.requestId)
+      assert.ok(f.calls[0].text.includes('等待'))
+      await f.manager.handleBotComplete({ requestId: queued.requestId, answer: 'ok' })
+      await until(() => f.lists() >= 2)
+      assert.equal(f.client.sentCards.length, 1)
       assert.equal(f.calls.length, 1)
     } finally { await f.manager.dispose() }
   })

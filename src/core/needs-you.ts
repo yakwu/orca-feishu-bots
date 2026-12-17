@@ -89,7 +89,7 @@ function prompt(item: Item, card: Question, answers: string[]) {
 type Destination = {
   botId: string; appId: string; domain: string; owner: string; target: string; chatId: string; sourceId?: string; direct?: boolean
 }
-type Pending = Destination & { key: string; number: number; messageId: string; closed?: boolean }
+type Pending = Destination & { key: string; number: number; messageId: string; closed?: boolean; retryRequestId?: string }
 
 export interface QuestionOptions { reader: ItemReader; cards: BoundedCollection }
 interface Environment extends QuestionOptions {
@@ -115,7 +115,20 @@ export class NeedsYou {
     const saved = await this.env.cards.load() as Pending[]
     if (this.stopped) return
     for (const entry of saved) this.pending.set(entry.key, entry)
+    // 请求终态和卡片分开存储，恢复两次写入之间中断的重投。
+    for (const record of this.env.store.peekRequests()) {
+      if (record.undispatchedQuestionKey) this.release(record)
+    }
     this.timer = unrefTimer(setInterval(() => { if (!this.scanning) this.poll() }, 45_000))
+  }
+
+  release(record: BridgeRequestRecord) {
+    const entry = record.undispatchedQuestionKey && this.pending.get(record.undispatchedQuestionKey)
+    if (!entry || entry.botId !== record.botId || entry.messageId !== record.messageId || entry.retryRequestId) return
+    entry.retryRequestId = record.requestId
+    entry.closed = true
+    this.retire(entry)
+    void this.save().catch(() => this.env.log('Needs you: could not persist redelivery'))
   }
 
   stop() {
@@ -183,7 +196,7 @@ export class NeedsYou {
             if (this.stopped) return
             if (!id || this.busy.has(id)) continue
             const previous = this.pending.get(id)
-            if (previous) {
+            if (previous && !previous.retryRequestId) {
               // 短暂离线不改变投递权限，避免重连时重复推送。
               if (previous.closed || this.authorized(previous, false) || this.env.store.hasRequestForMessage(previous.botId, previous.messageId)) continue
               this.pending.delete(id)
@@ -191,7 +204,7 @@ export class NeedsYou {
               this.retire(previous)
               if (this.stopped) return
             }
-            try { await this.post(bindings, item.number, id) }
+            try { await this.post(bindings, item.number, id, previous?.retryRequestId) }
             catch { this.env.log('Needs you: failed to read or send #' + item.number) }
           }
         } catch { this.env.log('Needs you: item list failed for ' + target) }
@@ -220,7 +233,10 @@ export class NeedsYou {
     const bot = this.env.store.getBot(entry.botId)
     if (this.stopped || bot?.appId !== entry.appId || bot.domain !== entry.domain) return
     const card = questionCard({ number: entry.number, title: 'Orca', decisions: [], context: '' }, tr('Expired', '卡片已失效'))
-    void this.env.client(entry.botId)?.patchCard(entry.messageId, card).catch(() => this.env.log('Needs you: could not retire old card'))
+    const client = this.env.client(entry.botId)
+    void this.patches(entry.messageId, async () => {
+      if (!this.stopped && client && client === this.env.client(entry.botId)) await client.patchCard(entry.messageId, card)
+    }).catch(() => this.env.log('Needs you: could not retire old card'))
   }
 
   private authorized(dest: Destination, connectedOnly = true) {
@@ -234,7 +250,7 @@ export class NeedsYou {
       bot.groupReplyMode !== 'owner-dm' && parseAllowedChatIds(bot.allowedChatIds).includes(dest.chatId)
   }
 
-  private async post(bindings: Destination[], number: number, id: string) {
+  private async post(bindings: Destination[], number: number, id: string, retry?: string) {
     const detail = await this.env.reader.show(number)
     if (this.stopped || key(detail.item) !== id) return
     const dest = this.destination(bindings, detail)
@@ -244,7 +260,9 @@ export class NeedsYou {
       if (client !== this.env.client(dest.botId) || !this.authorized(dest)) throw new Error('Destination changed')
     }
     const card = questionCard(question(detail))
-    const uuid = fingerprint([id, dest.appId, dest.owner, dest.chatId]).slice(0, 40)
+    const identity = [id, dest.appId, dest.owner, dest.chatId]
+    if (retry) identity.push(retry)
+    const uuid = fingerprint(identity).slice(0, 40)
     const source = dest.sourceId && this.env.store.getRequest(dest.sourceId)
     const { messageId } = source
       ? await client.replyCard({ card, uuid, messageId: source.messageId, replyInThread: shouldReplyInThread(source) }, check)
@@ -270,7 +288,10 @@ export class NeedsYou {
         text: tr('Could not verify or save this reply. Please retry.', '核对或保存回复失败，请重试。')
       }).catch(() => undefined)
     })
-      .finally(() => this.busy.delete(entry.key))
+      .finally(() => {
+        this.busy.delete(entry.key)
+        if (entry.retryRequestId) this.poll(entry.target)
+      })
     return { type: 'info', content: tr('Checking…', '正在核对…') }
   }
 
@@ -283,7 +304,7 @@ export class NeedsYou {
     return this.patches(entry.messageId, async () => {
       for (const delay of [0, 200, 1000]) {
         if (delay) await sleepUnref(delay)
-        if (!this.authorized(entry)) return
+        if (entry.retryRequestId || !this.authorized(entry)) return
         const client = this.env.client(entry.botId)!
         try {
           await client.patchCard(entry.messageId, card, () => {
@@ -303,11 +324,17 @@ export class NeedsYou {
     if (!entry || entry.messageId !== record.messageId || entry.botId !== record.botId || !this.authorized(entry)) {
       throw new Error('Question unavailable')
     }
-    const { item } = await this.env.reader.show(entry.number)
-    if (!item?.status || item.number !== entry.number || !this.authorized(entry)) throw new Error('Question verification failed')
-    if (key(item) === entry.key) return true
-    void this.patch(entry, this.handled(entry))
-    return false
+    for (const delay of [0, 200, 1000]) {
+      if (delay) await sleepUnref(delay)
+      if (!this.authorized(entry) || !this.env.store.getRequest(record.requestId)?.queued) break
+      const detail = await this.env.reader.show(entry.number).catch(() => undefined)
+      if (!detail?.item?.status || detail.item.number !== entry.number) continue
+      if (!this.authorized(entry)) break
+      if (key(detail.item) === entry.key) return true
+      void this.patch(entry, this.handled(entry))
+      return false
+    }
+    throw new Error('Question verification failed')
   }
 
   private async answer(entry: Pending, action: QuestionAction) {

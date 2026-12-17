@@ -143,8 +143,9 @@ export class BotManager {
       serializeGuard: (fn) => this.serializeGuard(fn), emitSnapshot: () => this.emitSnapshot(),
       checkDecision: opts.questions ? record => this.questions!.checkDecision(record) : undefined,
       onRequestSettled: (requestId) => {
-        this.scheduleUsageAttribution(requestId)
         const request = this.store.getRequest(requestId)
+        if (request?.undispatchedQuestionKey) this.questions?.release(request)
+        else this.scheduleUsageAttribution(requestId)
         if (request) this.questions?.poll(request.targetBot)
       },
       onNotify: opts.onNotify, now: this.now, log: this.log

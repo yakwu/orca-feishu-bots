@@ -360,6 +360,7 @@ export interface BridgeRequestRecord {
   status: RequestStatus
   outcome?: RequestOutcome
   stopped?: boolean
+  undispatchedQuestionKey?: string
   queued?: { prompt: string; messageType: string; threadOrRootId: string; fast?: boolean; questionKey?: string }
   progressMessageId?: string
   replyMessageId?: string

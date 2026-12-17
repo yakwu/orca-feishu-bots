@@ -411,6 +411,7 @@ export class RequestEngine {
         if (this.env.getClient(r.botId)?.getStatus().state !== 'connected') continue
         counts.set(target, count + 1)
         const task = this.dispatchQueued(r).catch(async err => {
+          if (this.disposed && r.queued?.questionKey) return { handled: true, requestId, reason: 'queued' }
           this.env.log('dispatch failed: ' + errText(err))
           await this.handleBotFail({ requestId, error: tr('Dispatch failed', '派发失败') })
             .catch(error => this.env.log(errText(error)))
@@ -1113,10 +1114,17 @@ export class RequestEngine {
     const completedAt = this.env.now(), { finalAnswer, errorMessage } = detail(existing)
     const staged = await this.env.store.updateRequest(requestId, (cur) => ({
       ...cur, status: outcome, outcome, finalAnswer: finalAnswer ?? cur.finalAnswer,
+      // 只有仍持有持久化队列项的失败才能安全重投。出队后网络结果可能未知。
+      ...(cur.queued?.questionKey ? { undispatchedQuestionKey: cur.queued.questionKey, status: 'posted' as const, postedAt: completedAt } : {}),
       errorMessage: errorMessage ?? cur.errorMessage, completedAt, updatedAt: completedAt
     }))
     if (!staged) return { ok: false, code: 'not_found', message: tr('Unknown request_id: {0}', '请求 ID 无效：{0}', requestId) }
     this.releaseRequest(requestId)
+    if (staged.undispatchedQuestionKey) {
+      this.env.onRequestSettled?.(requestId)
+      this.env.emitSnapshot()
+      return { ok: true }
+    }
     if (outcome === 'timeout' || outcome === 'failed') {
       this.env.onNotify?.(tr('Feishu Bots request: {0}', 'Feishu Bots 请求{0}', outcome === 'timeout' ? tr('Timed out', '超时') : tr('Failed', '失败')), `${staged.requestId}: ${staged.errorMessage ?? ''}`.slice(0, 140))
     }

@@ -1,4 +1,5 @@
 // Transient `+` Add Bot subpage with progressive disclosure (`更多选项` Collapsible).
+import { Subpage } from './subpage'
 import { tr } from '../i18n'
 import { Badge, Button, Callout, Card, Collapsible, Heading, Input, read, RelativeTime, Row, Select, Spinner, Stack, Text } from 'orca'
 import { lookupKnownWebhookBot } from '../core/routes'
@@ -58,7 +59,7 @@ export function AddBotForm(props: {
   ]
 
   return (
-    <Stack gap="sm">
+    <Subpage header={
       <Row justify="between" align="center" gap="xs">
         <Button size="xs" variant="ghost" disabled={busy} onPress={cancelAddFlow}>{tr('← Back', '← 返回')}</Button>
         <Heading level={3}>{tr('Add Feishu bot', '添加飞书机器人')}</Heading>
@@ -68,7 +69,7 @@ export function AddBotForm(props: {
           <Text size="xs" muted> </Text>
         )}
       </Row>
-
+    }>
       <Card>
         <Stack gap="sm">
           <Row justify="between" align="center" wrap>
@@ -229,6 +230,6 @@ export function AddBotForm(props: {
           </Stack>
         </Stack>
       </Card>
-    </Stack>
+    </Subpage>
   )
 }

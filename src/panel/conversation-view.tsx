@@ -1,4 +1,5 @@
 // Conversation drill-down: Feishu turns of one conversation, relay hops, and on-demand read-only local Orca session context.
+import { Subpage } from './subpage'
 import { tr } from '../i18n'
 import { Badge, Box, Button, read, RelativeTime, Row, Spinner, Stack, Text } from 'orca'
 import { formatCostUsd, formatTokenCount } from '../core/pricing'
@@ -53,7 +54,7 @@ export function ConversationView(props: { snapshot: BridgeSnapshot }) {
   const relayTotals = relayHops.length > 0 ? [...relayTotalsByRoot(relayHops).values()][0] : undefined
 
   return (
-    <Stack gap="sm">
+    <Subpage header={
       <Row justify="between" align="center" gap="xs" wrap>
         <Button size="xs" variant="ghost" onPress={goBackToRoot}>{tr('← Activity', '← 动态')}</Button>
         <Row gap="xs" align="center" wrap>
@@ -69,7 +70,7 @@ export function ConversationView(props: { snapshot: BridgeSnapshot }) {
           ) : null}
         </Row>
       </Row>
-
+    }>
       <Row gap="xs" align="center" wrap>
         <Text size="sm" weight="semibold">{req.botName}</Text>
         {req.targetBot.toLowerCase() !== req.botName.toLowerCase() ? <Text size="xs" muted>{`→ ${req.targetBot}`}</Text> : null}
@@ -124,6 +125,6 @@ export function ConversationView(props: { snapshot: BridgeSnapshot }) {
           <Spinner label={tr('Loading conversation', '正在加载会话')} />
         )}
       </Stack>
-    </Stack>
+    </Subpage>
   )
 }

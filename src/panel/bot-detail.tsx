@@ -1,4 +1,5 @@
 // iOS Push/Pop Bot Detail & Layered Edit Form. Zero Node built-ins.
+import { Subpage } from './subpage'
 import { tr } from '../i18n'
 import {
   Badge,
@@ -79,7 +80,7 @@ export function BotEditForm(props: {
   const willReuse = Boolean(knownWebhook && !draft.clearWebhook && !draft.webhookUrl.trim() && (targetChanged || !primaryRouteConfigured))
 
   return (
-    <Stack gap="sm">
+    <Subpage header={
       <Row justify="between" align="center" gap="xs">
         <Button size="xs" variant="ghost" disabled={busy} onPress={cancelEditMode}>{tr('← Cancel', '← 取消')}</Button>
         <Text size="sm" weight="semibold" truncate>{tr('Edit · {0}', '编辑 · {0}', bot.name)}</Text>
@@ -88,7 +89,7 @@ export function BotEditForm(props: {
           <Button size="xs" variant="solid" tone="accent" disabled={busy} onPress={() => submitUpdateBot(bot.id)}>{tr('Save', '保存')}</Button>
         </Row>
       </Row>
-
+    }>
       {drafts.restored.edit ? <Text size="xs" muted>{tr('Draft restored', '已恢复未保存草稿')}</Text> : null}
 
       <Card title={tr('Connection', '基本连接')}>
@@ -201,7 +202,7 @@ export function BotEditForm(props: {
           />
         </Stack>
       </Collapsible>
-    </Stack>
+    </Subpage>
   )
 }
 
@@ -304,12 +305,12 @@ export function BotDetail(props: {
   const canSubmitRoute = Boolean(routeDraft.routeName.trim() && (routeDraft.webhookUrl.trim() || willReuseRoute))
 
   return (
-    <Stack gap="sm">
+    <Subpage header={
       <Row justify="between" align="center" gap="xs">
         <Button size="xs" variant="ghost" onPress={goBackToRoot}>{tr('← Bots', '← 机器人')}</Button>
         <Button size="xs" variant="outline" icon="edit" disabled={busy} onPress={() => enterEditMode(bot)}>{tr('Edit', '编辑')}</Button>
       </Row>
-
+    }>
       <Card>
         <Stack gap="sm">
           <Row justify="between" align="center" gap="xs" wrap>
@@ -429,6 +430,6 @@ export function BotDetail(props: {
           </Callout>
         )}
       </Stack>
-    </Stack>
+    </Subpage>
   )
 }

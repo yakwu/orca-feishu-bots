@@ -157,6 +157,7 @@ declare module 'orca' {
     saveAs(opts: { suggestedName: string; mimeType: string; data: string }): Promise<{ status: 'saved' | 'cancelled' }>
   }
 
+  export type OrcaNode = unknown
   type Comp<P = Record<string, any>> = (props: P) => any
   type StrField = { onChange?: (value: string) => void; [k: string]: any }
   type BoolField = { onChange?: (checked: boolean) => void; [k: string]: any }

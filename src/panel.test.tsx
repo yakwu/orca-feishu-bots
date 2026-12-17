@@ -125,6 +125,29 @@ function createMockDraftHandlers(initial: PanelDraftState | null = null) {
   }
 }
 
+function assertSubpage(panel: TestPanel, action: string, expectNotice = false) {
+  const root = panel.tree()
+  assert.ok(root && typeof root !== 'string' && root.type === 'Box')
+  assert.equal(root.props?.height, '100%')
+  assert.equal(root.props?.minHeight, 0)
+  const page = root.children?.[0]
+  assert.ok(page && typeof page !== 'string' && page.type === 'Box')
+  assert.equal(page.props?.grow, true)
+  assert.equal(page.props?.minHeight, 0)
+  const [header, body] = page.children ?? []
+  assert.ok(header && typeof header !== 'string' && header.type === 'Box')
+  assert.equal(header.props?.shrink, false)
+  assert.ok(JSON.stringify(header).includes(action))
+  assert.ok(body && typeof body !== 'string' && body.type === 'Box')
+  assert.equal(body.props?.grow, true)
+  assert.equal(body.props?.minHeight, 0)
+  assert.equal(body.props?.scroll, 'y')
+  if (expectNotice) {
+    const first = body.children?.[0]
+    assert.ok(first && typeof first !== 'string' && first.type === 'Callout')
+  }
+}
+
 let panel: TestPanel | undefined
 afterEach(async () => {
   await panel?.unmount()
@@ -168,6 +191,7 @@ describe('Feishu Bots declarative panel (MECE 2-Tab + iOS Push/Pop IA)', () => {
     } })
     panel = await mount(panelModule, { host })
     await panel.press({ role: 'button', label: '数据与连接工具' })
+    assertSubpage(panel, '← 返回')
     assert.equal(panel.valueOf({ label: '语言' }), 'zh-CN')
     await panel.select({ label: '语言' }, 'en')
     assert.equal(panel.valueOf({ label: 'Language' }), 'en')
@@ -208,6 +232,7 @@ describe('Feishu Bots declarative panel (MECE 2-Tab + iOS Push/Pop IA)', () => {
     assert.equal(panel.find({ role: 'button', label: '重连全部' }), null)
 
     await panel.press({ role: 'button', text: '手动接入' })
+    assertSubpage(panel, '← 返回')
     await panel.type({ label: '机器人名称' }, 'OpsBot', { replace: true })
     await panel.type({ label: 'Feishu App ID' }, 'cli_ops_1', { replace: true })
     await panel.type({ label: 'Feishu App Secret' }, 'sec_ops_1', { replace: true })
@@ -323,6 +348,7 @@ describe('Feishu Bots declarative panel (MECE 2-Tab + iOS Push/Pop IA)', () => {
 
     // Enter Edit route
     await panel.press({ role: 'button', text: '编辑' })
+    assertSubpage(panel, '保存')
     assert.ok(panel.find({ label: '展示名称' }))
     // Duplicate secondary botRoutes textarea MUST NOT exist in Edit Form!
     assert.equal(panel.find({ label: /次要 \/.*路由/ }), null)
@@ -356,6 +382,7 @@ describe('Feishu Bots declarative panel (MECE 2-Tab + iOS Push/Pop IA)', () => {
     assert.equal(updates[0].allowedMemberOpenIds, 'ou_anna,ou_bob')
     assert.equal(updates[0].sessionMode, 'new')
     assert.equal(updates[0].fastWebhookUrl, 'https://fast.orca.local/flash')
+    assertSubpage(panel, '← 机器人', true)
     assert.ok(panel.find({ text: 'Coder Pro' }))
 
     // Edit again and clear fastWebhookUrl via checkbox without echoing plaintext URL
@@ -1639,6 +1666,7 @@ describe('Feishu Bots declarative panel (MECE 2-Tab + iOS Push/Pop IA)', () => {
 
     // Drill into the conversation of the current request via the clear 会话 button.
     await panel.press(panel.findAll({ role: 'button', text: '会话' })[2])
+    assertSubpage(panel, '← 动态')
     assert.ok(panel.find({ text: '飞书往来' }))
     assert.ok(panel.find({ text: '先看下登录页' }))
     assert.ok(panel.find({ text: '小林 · 群成员' }))

@@ -1,6 +1,6 @@
 // Panel state atoms, iOS Push/Pop navigation stack, unified draft sync, and Worker RPC actions. Zero Node built-ins.
-import { isLanguage, resolveLanguage, setLanguage, tr } from '../i18n'
-import { atom, files, plugin, read, set, shell, update, type PanelContext } from 'orca'
+import { isLanguagePreference, languagePreference, localeLanguage, resolveLanguage, setLanguage, tr } from '../i18n'
+import { atom, env, files, plugin, read, set, shell, update, type PanelContext } from 'orca'
 import { lookupKnownWebhookBot } from '../core/routes'
 import { parseAllowedChatIds, validMemberIds } from '../core/allowlist'
 import { createSerialQueue, errText } from '../core/utils'
@@ -332,13 +332,16 @@ function fallbackFilterSnapshotRequests(snap: BridgeSnapshot, filter: RequestFil
   }
 }
 
-const panelLanguage = () => resolveLanguage(read(snapshotAtom)?.settings.language)
+function panelLanguage(snapshot = read(snapshotAtom)) {
+  const settings = snapshot?.settings
+  return resolveLanguage(settings?.language, localeLanguage(env.locale) ?? settings?.effectiveLanguage)
+}
 
 export function applySnapshot(snap: BridgeSnapshot): void {
-  if (panelLanguage() !== resolveLanguage(snap.settings.language)) {
+  if (panelLanguage() !== panelLanguage(snap)) {
     set(noticeAtom, null)
   }
-  setLanguage(snap.settings.language)
+  setLanguage(panelLanguage(snap))
   set(snapshotAtom, snap)
   const cur = read(selectedBotIdAtom)
   if (snap.bots.length === 0) {
@@ -366,6 +369,7 @@ export function applySnapshot(snap: BridgeSnapshot): void {
 }
 
 export function setupPanelState(ctx: PanelContext): void {
+  setLanguage(panelLanguage())
   active = true; touched = false; scheduled = false; inFlight = false; dirty = false
   enqueueDraft = createSerialQueue()
   set(routeAtom, 'root')
@@ -400,7 +404,7 @@ export function setupPanelState(ctx: PanelContext): void {
     }
   )
 
-  void Promise.all([plugin.request('bridge.getSnapshot'), plugin.request('draft.get').catch(() => null)])
+  void Promise.all([plugin.request('bridge.getSnapshot', { locale: env.locale }), plugin.request('draft.get').catch(() => null)])
     .then(([snap, draft]) => {
       if (!active) return
       if (draft && !touched) hydrateDraft(draft, snap)
@@ -431,6 +435,7 @@ async function rpcAction<T>(
   call: () => Promise<T>,
   opts?: { success?: string; applySnap?: (res: T) => BridgeSnapshot; after?: (res: T) => Promise<void> | void }
 ): Promise<T | undefined> {
+  const preference = read(snapshotAtom)?.settings.language
   const language = panelLanguage()
   set(busyAtom, true)
   set(noticeAtom, null)
@@ -438,9 +443,14 @@ async function rpcAction<T>(
     const res = await call()
     if (opts?.applySnap) {
       const snapshot = opts.applySnap(res)
-      const current = panelLanguage()
+      const current = read(snapshotAtom)?.settings
       // A settings event can arrive while an older RPC snapshot is in flight.
-      applySnapshot(current === language ? snapshot : { ...snapshot, settings: { ...snapshot.settings, language: current } })
+      if (current && (current.language !== preference || panelLanguage() !== language)) {
+        const settings = { ...snapshot.settings, language: current.language, effectiveLanguage: current.effectiveLanguage }
+        applySnapshot({ ...snapshot, settings })
+      } else {
+        applySnapshot(snapshot)
+      }
     }
     await opts?.after?.(res)
     if (opts?.success && language === panelLanguage()) {
@@ -729,7 +739,7 @@ export async function refreshUsageAttribution(): Promise<void> {
 }
 
 export function setPanelLanguage(language: string) {
-  if (!isLanguage(language) || language === panelLanguage()) return
+  if (!isLanguagePreference(language) || language === languagePreference(read(snapshotAtom)?.settings.language)) return
   return snapRpc(() => plugin.request('settings.setLanguage', { language }))
 }
 

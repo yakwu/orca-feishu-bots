@@ -110,7 +110,7 @@ declare module 'orca/testing' {
   }
   export function mount(
     target: { default?: () => any; setup?: (ctx: PanelContext) => void | (() => void) } | (() => any),
-    options?: { host?: MockHost; persisted?: { plugin?: Record<string, unknown>; workspace?: Record<string, unknown> } }
+    options?: { host?: MockHost; locale?: string; persisted?: { plugin?: Record<string, unknown>; workspace?: Record<string, unknown> } }
   ): Promise<TestPanel>
 
   export type TestWorker = {
@@ -129,6 +129,7 @@ declare module 'orca/testing' {
 }
 
 declare module 'orca' {
+  export const env: { readonly locale: string }
   export interface PluginRequests {}
   export interface PluginPanelEvents {}
   export type Tone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
@@ -145,7 +146,7 @@ declare module 'orca' {
   export const plugin: {
     request<K extends keyof PluginRequests>(
       method: K,
-      ...args: PluginRequests[K] extends { input: infer I } ? [input: I] : [input?: undefined]
+      ...args: PluginRequests[K] extends { input: infer I } ? (undefined extends I ? [input?: I] : [input: I]) : [input?: undefined]
     ): Promise<PluginRequests[K] extends { output: infer O } ? O : unknown>
     on<K extends keyof PluginPanelEvents>(
       event: K,

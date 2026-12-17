@@ -1,5 +1,5 @@
 // Strongly typed Worker <-> Panel RPC contract shared by src/worker.ts and src/panel/.
-import type { Language } from './i18n'
+import type { LanguagePreference } from './i18n'
 import type {
   BotCoreFields,
   BridgeSnapshot,
@@ -55,7 +55,7 @@ export interface StartRegistrationInput extends Partial<Pick<BotCoreFields, 'nam
 
 declare module 'orca' {
   interface PluginRequests {
-    'bridge.getSnapshot': { output: BridgeSnapshot }
+    'bridge.getSnapshot': { input: { locale: string } | undefined; output: BridgeSnapshot }
     'orcaBots.refresh': { output: BridgeSnapshot }
     'bot.create': { input: CreateBotInput; output: BridgeSnapshot }
     'bot.update': { input: UpdateBotInput; output: BridgeSnapshot }
@@ -79,7 +79,7 @@ declare module 'orca' {
     'requests.query': { input: RequestQueryInput; output: RequestQueryResult }
     'usage.report': { input: UsageReportInput; output: UsageReportResult }
     'usage.refresh': { input: { windowHours?: number }; output: UsageRefreshResult }
-    'settings.setLanguage': { input: { language: Language }; output: BridgeSnapshot }
+    'settings.setLanguage': { input: { language: LanguagePreference }; output: BridgeSnapshot }
     'settings.setUsageAttribution': { input: { enabled: boolean }; output: BridgeSnapshot }
     'settings.setGroupRelay': { input: { enabled?: boolean; maxRounds?: number }; output: BridgeSnapshot }
     'conversation.get': { input: { requestId: string }; output: ConversationDetail }

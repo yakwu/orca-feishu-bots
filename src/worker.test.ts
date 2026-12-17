@@ -6,6 +6,7 @@ import { UsageTracker } from './core/usage-tracker'
 import { AppRegistrationClient } from './feishu/registration'
 import type { FeishuClient, FeishuMessageHandler, FeishuStatusHandler } from './feishu/types'
 import type { BotConnectionSnapshot, BridgeSnapshot } from './types'
+import { detectSystemLanguage } from './system-language'
 import * as workerModule from './worker'
 
 class StubFeishuClient implements FeishuClient {
@@ -75,7 +76,7 @@ describe('worker activation, RPCs, commands, and registration', () => {
 
     const host = mockHost({
       capabilities: ['storage:own', 'secrets:own', 'settings:own', 'notifications:show'],
-      settings: { callbackPort: 0, requestTimeoutSec: 300, autoConnect: true }
+      settings: { language: 'en', callbackPort: 0, requestTimeoutSec: 300, autoConnect: true }
     })
     worker = await mountWorker(workerModule, { host })
 
@@ -667,7 +668,7 @@ describe('worker activation, RPCs, commands, and registration', () => {
 
       const host = mockHost({
         capabilities: ['storage:own', 'secrets:own', 'settings:own', 'notifications:show'],
-        settings: { callbackPort: 0, requestTimeoutSec: 300, autoConnect: true }
+        settings: { language: 'en', callbackPort: 0, requestTimeoutSec: 300, autoConnect: true }
       })
       worker = await mountWorker(workerModule, { host })
 
@@ -792,8 +793,62 @@ describe('worker activation, RPCs, commands, and registration', () => {
     assert.deepEqual(worker.refusals, [])
   })
 
-  test('uses English for legacy settings and switches status bar and registration snapshots in both directions', async () => {
-    assert.equal(workerModule.parseGlobalSettings({}).language, 'en')
+  test('reads native UI languages before Intl and tolerates missing or failed probes', async () => {
+    const english = () => 'en-US'
+    const chinese = () => 'zh-Hant'
+    const failed = async () => { throw new Error('timeout') }
+    assert.equal(await detectSystemLanguage('darwin', {}, async () => '(\n    "zh-Hans-CN", "en"\n)', english), 'zh-CN')
+    assert.equal(await detectSystemLanguage('darwin', {}, async () => '(en, zh)', chinese), 'en')
+    assert.equal(await detectSystemLanguage('win32', {}, async () => 'zh-TW\r\n', english), 'zh-CN')
+    assert.equal(await detectSystemLanguage('linux', { LC_ALL: 'C', LC_MESSAGES: 'zh' }, failed, chinese), 'en')
+    assert.equal(await detectSystemLanguage('linux', { LC_ALL: ' ', LC_MESSAGES: 'zh_CN.UTF-8', LANG: 'en' }, failed, english), 'zh-CN')
+    assert.equal(await detectSystemLanguage('linux', { LANG: 'zh' }, failed, english), 'zh-CN')
+    assert.equal(await detectSystemLanguage('darwin', {}, failed, chinese), 'zh-CN')
+    assert.equal(await detectSystemLanguage('win32', {}, failed, () => ''), 'en')
+    assert.equal(await detectSystemLanguage('linux', {}, failed, () => { throw new Error() }), 'en')
+  })
+
+  test('starts before the system probe completes and ignores its result after the handshake', async () => {
+    let complete!: (value: 'zh-CN') => void
+    const probe = new Promise<'zh-CN'>(resolve => { complete = resolve })
+    workerModule.setWorkerTestOverrides({ runtimeFilePath: null, systemLanguage: () => probe })
+    const host = mockHost({
+      capabilities: ['storage:own', 'secrets:own', 'settings:own', 'notifications:show'],
+      settings: { autoConnect: false }
+    })
+    worker = await mountWorker(workerModule, { host })
+    await worker.request('bridge.getSnapshot', { locale: 'en-US' })
+    complete('zh-CN')
+    await probe
+    const snapshot = await worker.request('bridge.getSnapshot')
+    assert.equal(snapshot.settings.language, 'auto')
+    assert.equal(snapshot.settings.effectiveLanguage, 'en')
+    assert.equal(host.data().settings.language, undefined)
+  })
+
+  test('remembers the host language across activations and preserves explicit choices', async () => {
+    workerModule.setWorkerTestOverrides({ runtimeFilePath: null })
+    const host = mockHost({
+      capabilities: ['storage:own', 'secrets:own', 'settings:own', 'notifications:show'],
+      settings: { language: 'en', autoConnect: false }
+    })
+    worker = await mountWorker(workerModule, { host })
+    const manual = await worker.request('bridge.getSnapshot', { locale: 'zh-Hant' })
+    assert.equal(manual.settings.effectiveLanguage, 'en')
+    assert.equal(host.data().settings.language, 'en')
+    await worker.request('settings.setLanguage', { language: 'auto' })
+    await worker.deactivate()
+    worker = await mountWorker(workerModule, { host })
+    const cold = await worker.request('bridge.getSnapshot')
+    assert.equal(cold.settings.language, 'auto')
+    assert.equal(cold.settings.effectiveLanguage, 'zh-CN')
+    const live = await worker.request('bridge.getSnapshot', { locale: 'fr-FR' })
+    assert.equal(live.settings.effectiveLanguage, 'en')
+    assert.equal(host.data().settings.language, 'auto')
+  })
+
+  test('defaults missing preferences to auto and switches status bar and registration snapshots in both directions', async () => {
+    assert.equal(workerModule.parseGlobalSettings({}).language, 'auto')
     assert.equal(workerModule.parseGlobalSettings({ language: 'invalid' }).language, 'en')
     assert.equal(workerModule.parseGlobalSettings({ language: 'zh-CN' }).language, 'zh-CN')
     workerModule.setWorkerTestOverrides({

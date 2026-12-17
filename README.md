@@ -8,7 +8,7 @@ Connect multiple Feishu or Lark apps to local [Orca](https://github.com/stablyai
 
 [Watch 15 Minutes to Launch (0:55)](https://yakwu.github.io/orca-feishu-bots/orca-feishu-bots-v2-en.mp4)
 
-In the Feishu Bots panel, open **⚙ Data and connections → Language**, or go to **Settings → Plugins → Feishu Bots → Language / 语言** to switch between English (`en`) and Simplified Chinese (`zh-CN`). The panel and new bot messages and cards follow this setting. New installations and older settings with a missing or invalid language default to English. Existing bots, secrets, pairings and routes carry over. Saved messages and previously created automation prompts keep their original text.
+In the Feishu Bots panel, open **⚙ Data and connections → Language**, or go to **Settings → Plugins → Feishu Bots → Language / 语言** to select Auto (Orca / System), English (`en`) and Simplified Chinese (`zh-CN`). The panel and new bot messages and cards follow this setting. New installations and settings without a language follow Orca. Before the panel opens, Auto uses the last known Orca language or the system language. Chinese locales use Simplified Chinese and all others use English. Explicit choices take precedence. Existing bots, secrets, pairings and routes carry over. Saved messages and previously created automation prompts keep their original text.
 
 ## Install
 

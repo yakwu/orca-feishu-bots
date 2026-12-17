@@ -1,6 +1,6 @@
 // Core domain types shared between the worker, core modules, and declarative panel.
 // Must remain pure TypeScript with no Node.js built-ins so src/panel/ can import it safely.
-import { tr, type Language } from './i18n'
+import { tr, type Language, type LanguagePreference } from './i18n'
 import type { AppRegistrationErrorCode } from './feishu/registration'
 
 export const FEISHU_OPEN_DOMAIN = 'https://open.feishu.cn'
@@ -27,7 +27,8 @@ export const MIN_GROUP_RELAY_MAX_ROUNDS = 1
 export const HARD_MAX_GROUP_RELAY_ROUNDS = 5
 
 export interface GlobalSettings {
-  language?: Language
+  language?: LanguagePreference
+  effectiveLanguage?: Language
   callbackPort: number
   maxConcurrentPerBot?: number
   requestTimeoutSec: number
@@ -38,7 +39,8 @@ export interface GlobalSettings {
 }
 
 export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
-  language: 'en',
+  language: 'auto',
+  effectiveLanguage: 'en',
   callbackPort: 0,
   maxConcurrentPerBot: 3,
   requestTimeoutSec: 600,

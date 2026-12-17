@@ -254,6 +254,7 @@ const bunPanelListeners = new Map<string, Set<(payload: unknown) => void>>()
 if (IS_BUN) {
   const bunTest = await import('bun:test')
   bunTest.mock.module('orca', () => ({
+    env: { locale: 'en-US' },
     atom: <T>(...args: unknown[]): AtomRef<T> => {
       const init = (typeof args[0] === 'string' ? args[1] : args[0]) as T
       const sym = Symbol('atom')

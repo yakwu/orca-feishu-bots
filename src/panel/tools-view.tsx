@@ -1,6 +1,6 @@
 // Transient `⚙` Data & Connection Tools subpage: connection service, history compact/prune/clear, backup/import.
 import { Subpage } from './subpage'
-import { resolveLanguage, tr } from '../i18n'
+import { languagePreference, tr } from '../i18n'
 import { Button, Callout, Card, Heading, KeyValue, read, Row, Select, set, Stack, Switch, Text, type KeyValueItem } from 'orca'
 import { isGroupRelayEnabled, resolveGroupRelayMaxRounds } from '../core/group-relay'
 import type { BridgeSnapshot } from '../types'
@@ -123,8 +123,12 @@ export function ToolsView(props: { snapshot: BridgeSnapshot }) {
     }>
       <Select
         label={tr('Language', '语言')}
-        value={resolveLanguage(snapshot.settings.language)}
-        options={[{ value: 'en', label: 'English' }, { value: 'zh-CN', label: '简体中文' }]}
+        value={languagePreference(snapshot.settings.language)}
+        options={[
+          { value: 'auto', label: tr('Auto (Orca / System)', '跟随 Orca / 系统') },
+          { value: 'en', label: 'English' },
+          { value: 'zh-CN', label: '简体中文' }
+        ]}
         disabled={busy}
         onChange={(value) => void setPanelLanguage(value)}
       />

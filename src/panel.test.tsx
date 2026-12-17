@@ -1168,8 +1168,10 @@ describe('Feishu Bots declarative panel (MECE 2-Tab + iOS Push/Pop IA)', () => {
     assert.ok(panel.find({ text: '重构认证模块' }))
     assert.ok(panel.find({ text: /共 2 条/ }))
 
-    // Expand full-chain usage breakdown on req1
-    await panel.toggle({ label: /用量拆解 · 4.7K tok/ })
+    assert.equal(panel.findAll({ role: 'button', text: /用量 · 4.7K tok/ }).length, 1)
+    await panel.press({ role: 'button', text: /▾ 用量 · 4.7K tok/ })
+    assert.equal(panel.find({ text: /Worker · worker:abcd/ }), null)
+    await panel.press({ role: 'button', text: /▸ 用量 · 4.7K tok/ })
     assert.ok(panel.find({ text: /Worker · worker:abcd/ }))
     assert.ok(panel.find({ text: /含 1 个远端或无本地日志子节点未计入/ }))
 

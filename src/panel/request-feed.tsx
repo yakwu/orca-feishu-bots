@@ -1,6 +1,6 @@
 // Activity Tab (`动态`): segmented switcher (`请求流` | `用量统计`) + multi-dimension filtered RequestFeed.
 import { tr } from '../i18n'
-import { Badge, Box, Button, Collapsible, EmptyState, Input, KeyValue, read, RelativeTime, Row, Select, Spinner, Stack, Text, type KeyValueItem, type Tone } from 'orca'
+import { atom, Badge, Box, Button, EmptyState, Input, KeyValue, read, RelativeTime, Row, Select, Spinner, Stack, Text, update, type KeyValueItem, type Tone } from 'orca'
 import { formatCostUsd, formatTokenCount } from '../core/pricing'
 import type {
   BridgeSnapshot,
@@ -136,11 +136,42 @@ function relayTraceText(req: RequestSummary, totals?: RelayTotals): string | nul
   return parts.length > 0 ? parts.join(' · ') : null
 }
 
-export function RequestUsageDetails(props: { req: RequestSummary }) {
-  const usage = props.req.usage
-  if (!usage) return null
-  const hasAny = usage.total.total > 0 || (usage.unattributedCount ?? 0) > 0 || (usage.nodes?.length ?? 0) > 0
-  if (!hasAny) return null
+const usageOpenAtom = atom<Record<string, boolean>>({})
+
+export function RequestUsageDetails(props: { req: RequestSummary; showConversation?: boolean }) {
+  const { req } = props
+  const usage = req.usage
+  const hasUsage = usage && (usage.total.total > 0 || (usage.unattributedCount ?? 0) > 0 || (usage.nodes?.length ?? 0) > 0)
+  if (!hasUsage && !props.showConversation) return null
+  const open = read(usageOpenAtom)[req.requestId] ?? (usage?.nodes?.length ?? 0) > 1
+  return (
+    <Stack gap="xs">
+      <Row justify={hasUsage ? 'between' : 'end'} align="center" gap="xs" wrap>
+        {hasUsage ? (
+          <Button
+            size="xs"
+            variant="ghost"
+            onPress={() => update(usageOpenAtom, (prev) => ({ ...prev, [req.requestId]: !open }))}
+          >
+            {tr(
+              '{0} Usage · {1} tok · {2}',
+              '{0} 用量 · {1} tok · {2}',
+              open ? '▾' : '▸',
+              formatTokenCount(usage.total.total),
+              formatCostUsd(usage.costUsd, Boolean(usage.hasUnpricedModels))
+            )}
+          </Button>
+        ) : null}
+        {props.showConversation ? (
+          <Button size="xs" variant="ghost" icon="file-text" onPress={() => openConversation(req)}>{tr('Conversation', '会话')}</Button>
+        ) : null}
+      </Row>
+      {hasUsage && open ? <UsageBreakdown usage={usage} /> : null}
+    </Stack>
+  )
+}
+
+function UsageBreakdown({ usage }: { usage: NonNullable<RequestSummary['usage']> }) {
   // Records from before the call-chain fields default to primary at 0 and everything else directly under it.
   const prefixes = treePrefixes((usage.nodes ?? []).map((n) => n.depth ?? (n.role === 'primary' ? 0 : 1)))
 
@@ -181,48 +212,36 @@ export function RequestUsageDetails(props: { req: RequestSummary }) {
     }))
   ]
 
-  const hasCallChain = (usage.nodes?.length ?? 0) > 1
-  const title = tr(
-    'Usage · {0} tok{1}{2} · {3}',
-    '用量拆解 · {0} tok{1}{2} · {3}',
-    formatTokenCount(usage.total.total),
-    usage.downstream.total > 0 ? tr(' (includes {0} downstream)', '（含下游 {0}）', formatTokenCount(usage.downstream.total)) : '',
-    hasCallChain ? tr(' · Downstream nodes: {0}', ' · {0} 下游节点', usage.nodes!.length - 1) : '',
-    formatCostUsd(usage.costUsd, Boolean(usage.hasUnpricedModels))
-  )
-
   return (
-    <Collapsible title={title} defaultOpen={hasCallChain}>
-      <Stack gap="xs">
-        <KeyValue label={tr('Request usage', '请求用量明细')} items={summaryItems} />
-        {usage.nodes && usage.nodes.length > 0 ? (
-          <Stack gap="none">
-            {usage.nodes.map((node, idx) => (
-              <Row key={node.id ?? `${node.role}_${node.name}_${idx}`} justify="between" align="center" gap="xs">
-                <Text size="xs" muted truncate>
-                  {`${prefixes[idx]}${NODE_ROLE_LABELS[node.role]} · ${node.name}${node.title ? ` · ${node.title}` : ''}${node.model ? ` (${node.model})` : ''}`}
-                </Text>
-                <Text size="xs" muted>
-                  {node.isRemote
-                    ? tr('Remote usage excluded', '远端未计入')
-                    : node.unattributed
-                      ? tr('No local logs', '无本地日志')
-                      : `${formatTokenCount(node.tokens.total)} · ${formatCostUsd(node.costUsd, node.pricingStatus === 'unpriced')}`}
-                </Text>
-              </Row>
-            ))}
-          </Stack>
-        ) : null}
-        {(usage.unattributedCount ?? 0) > 0 ? (
-          <Text size="xs" tone="warning">
-            {tr('Excluded nodes with remote or missing logs: {0}{1}.', '含 {0} 个远端或无本地日志子节点未计入{1}。', usage.unattributedCount, usage.remoteNodes ? tr(' (remote: {0})', '（其中远端 {0} 个）', usage.remoteNodes) : '')}
-          </Text>
-        ) : null}
-        {usage.hasUnpricedModels ? (
-          <Text size="xs" muted>{tr('Estimates exclude models without public pricing.', '含未公开官方定价模型，参考价仅统计已定价模型。')}</Text>
-        ) : null}
-      </Stack>
-    </Collapsible>
+    <Stack gap="xs">
+      <KeyValue label={tr('Request usage', '请求用量明细')} items={summaryItems} />
+      {usage.nodes && usage.nodes.length > 0 ? (
+        <Stack gap="none">
+          {usage.nodes.map((node, idx) => (
+            <Row key={node.id ?? `${node.role}_${node.name}_${idx}`} justify="between" align="center" gap="xs" wrap>
+              <Text size="xs" muted truncate>
+                {`${prefixes[idx]}${NODE_ROLE_LABELS[node.role]} · ${node.name}${node.title ? ` · ${node.title}` : ''}${node.model ? ` (${node.model})` : ''}`}
+              </Text>
+              <Text size="xs" muted>
+                {node.isRemote
+                  ? tr('Remote usage excluded', '远端未计入')
+                  : node.unattributed
+                    ? tr('No local logs', '无本地日志')
+                    : `${formatTokenCount(node.tokens.total)} · ${formatCostUsd(node.costUsd, node.pricingStatus === 'unpriced')}`}
+              </Text>
+            </Row>
+          ))}
+        </Stack>
+      ) : null}
+      {(usage.unattributedCount ?? 0) > 0 ? (
+        <Text size="xs" tone="warning">
+          {tr('Excluded nodes with remote or missing logs: {0}{1}.', '含 {0} 个远端或无本地日志子节点未计入{1}。', usage.unattributedCount, usage.remoteNodes ? tr(' (remote: {0})', '（其中远端 {0} 个）', usage.remoteNodes) : '')}
+        </Text>
+      ) : null}
+      {usage.hasUnpricedModels ? (
+        <Text size="xs" muted>{tr('Estimates exclude models without public pricing.', '含未公开官方定价模型，参考价仅统计已定价模型。')}</Text>
+      ) : null}
+    </Stack>
   )
 }
 
@@ -369,27 +388,18 @@ export function RequestFeed(props: { snapshot: BridgeSnapshot }) {
           {items.map((req) => {
             const badge = requestBadge(req)
             const showTargetBot = Boolean(req.targetBot && req.targetBot.toLowerCase() !== req.botName.toLowerCase())
-            const hasUsageTokens = Boolean(req.usage && req.usage.total.total > 0)
             return (
               <Box key={req.requestId} padding="sm" border radius="md" background="card">
                 <Stack gap="xs">
-                  <Row justify="between" align="center" gap="xs">
-                    <Row gap="xs" align="center" wrap>
-                      <Badge tone={badge.tone}>{badge.label}</Badge>
-                      <Text size="xs" weight="semibold">{req.botName}</Text>
-                      {showTargetBot ? <Text size="xs" muted>{`→ ${req.targetBot}`}</Text> : null}
-                      <Text size="xs" muted>{sceneLabel(req)}</Text>
-                      {req.kind !== 'notify' ? <Text size="xs" truncate>{`${req.senderName} · ${senderRoleLabel(req.senderRole)}`}</Text> : null}
-                    </Row>
-                    <Row gap="xs" align="center">
-                      {hasUsageTokens ? (
-                        <Text size="xs" tone={req.usage?.hasUnpricedModels ? 'warning' : 'accent'}>
-                          {`${formatTokenCount(req.usage!.total.total)} · ${formatCostUsd(req.usage!.costUsd, Boolean(req.usage!.hasUnpricedModels))}`}
-                        </Text>
-                      ) : null}
-                      <Text size="xs" muted><RelativeTime at={req.createdAt} format="short" /></Text>
-                      <Button size="xs" variant="ghost" icon="file-text" onPress={() => openConversation(req)}>{tr('Conversation', '会话')}</Button>
-                    </Row>
+                  <Row justify="between" align="center" gap="xs" wrap>
+                    <Badge tone={badge.tone}>{badge.label}</Badge>
+                    <Text size="xs" muted truncate><RelativeTime at={req.createdAt} format="short" /></Text>
+                  </Row>
+                  <Row gap="xs" align="center" wrap>
+                    <Text size="xs" weight="semibold" truncate>{req.botName}</Text>
+                    {showTargetBot ? <Text size="xs" muted truncate>{`→ ${req.targetBot}`}</Text> : null}
+                    <Text size="xs" muted>{sceneLabel(req)}</Text>
+                    {req.kind !== 'notify' ? <Text size="xs" truncate>{`${req.senderName} · ${senderRoleLabel(req.senderRole)}`}</Text> : null}
                   </Row>
                   {req.promptSummary ? <Text size="xs" truncate>{req.promptSummary}</Text> : null}
                   {(() => {
@@ -404,7 +414,7 @@ export function RequestFeed(props: { snapshot: BridgeSnapshot }) {
                   ) : req.answerPreview ? (
                     <Text size="xs" muted truncate>{req.answerPreview}</Text>
                   ) : null}
-                  <RequestUsageDetails req={req} />
+                  <RequestUsageDetails req={req} showConversation />
                 </Stack>
               </Box>
             )

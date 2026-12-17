@@ -1,6 +1,6 @@
 // Root declarative panel for Orca Feishu Bots (`feishu-bots`) with MECE 2-Tab + iOS Push/Pop navigation.
 import { tr } from './i18n'
-import { Badge, Button, Callout, EmptyState, Heading, IconButton, read, Row, set, Spinner, Stack, Tab, Tabs, Text, type PanelContext } from 'orca'
+import { Badge, Button, EmptyState, Heading, IconButton, read, Row, Spinner, Stack, Tab, Tabs, type PanelContext } from 'orca'
 import { migratePanelTab } from './types'
 import { AddBotForm } from './panel/add-bot'
 import { BotDetail, BotEditForm } from './panel/bot-detail'
@@ -9,7 +9,6 @@ import { ConversationView } from './panel/conversation-view'
 import { ActivityView } from './panel/request-feed'
 import {
   activeTabAtom,
-  noticeAtom,
   openAddView,
   openToolsView,
   routeAtom,
@@ -19,6 +18,7 @@ import {
   snapshotAtom,
   type PanelTab
 } from './panel/state'
+import { NoticeBanner } from './panel/subpage'
 import { ToolsView } from './panel/tools-view'
 
 export const setup = (ctx: PanelContext): void => setupPanelState(ctx)
@@ -29,7 +29,6 @@ export default function FeishuBotsPanel() {
   const tab: PanelTab = migratePanelTab(rawTab) ?? 'bots'
   const route = read(routeAtom)
   const selectedId = read(selectedBotIdAtom)
-  const notice = read(noticeAtom)
 
   if (!snap) return <Stack gap="sm" align="center"><Spinner label={tr('Loading Feishu Bots', '正在加载 Feishu Bots 状态')} /></Stack>
 
@@ -38,63 +37,39 @@ export default function FeishuBotsPanel() {
   const onlineTone = totalBots === 0 ? 'neutral' : connectedBots === totalBots ? 'success' : 'warning'
   const retainedCount = snap.stats.retainedRequests ?? snap.recentRequests.length
 
-  const noticeBanner = notice ? (
-    <Callout tone={notice.tone} icon={notice.tone === 'danger' ? 'error' : 'check'}>
-      <Row justify="between" align="center" gap="xs">
-        <Text size="xs">{notice.text}</Text>
-        <IconButton icon="close" label={tr('Dismiss', '关闭提示')} size="xs" variant="ghost" onPress={() => set(noticeAtom, null)} />
-      </Row>
-    </Callout>
-  ) : null
-
   if (route === 'add') {
     return (
-      <Stack gap="sm">
-        {noticeBanner}
-        <AddBotForm bots={snap.bots} localOrcaBots={snap.localOrcaBots} knownWebhookBots={snap.knownWebhookBots} registration={snap.registration} />
-      </Stack>
+      <AddBotForm bots={snap.bots} localOrcaBots={snap.localOrcaBots} knownWebhookBots={snap.knownWebhookBots} registration={snap.registration} />
     )
   }
 
   if (route === 'tools') {
     return (
-      <Stack gap="sm">
-        {noticeBanner}
-        <ToolsView snapshot={snap} />
-      </Stack>
+      <ToolsView snapshot={snap} />
     )
   }
 
   if (route === 'conversation') {
     return (
-      <Stack gap="sm">
-        {noticeBanner}
-        <ConversationView snapshot={snap} />
-      </Stack>
+      <ConversationView snapshot={snap} />
     )
   }
 
   if (route === 'edit' && selectedBot) {
     return (
-      <Stack gap="sm">
-        {noticeBanner}
-        <BotEditForm bot={selectedBot} localOrcaBots={snap.localOrcaBots} knownWebhookBots={snap.knownWebhookBots} />
-      </Stack>
+      <BotEditForm bot={selectedBot} localOrcaBots={snap.localOrcaBots} knownWebhookBots={snap.knownWebhookBots} />
     )
   }
 
   if (route === 'detail' && selectedBot) {
     return (
-      <Stack gap="sm">
-        {noticeBanner}
-        <BotDetail
-          bot={selectedBot}
-          allBots={snap.bots}
-          localOrcaBots={snap.localOrcaBots}
-          knownWebhookBots={snap.knownWebhookBots}
-          setup={snap.setup}
-        />
-      </Stack>
+      <BotDetail
+        bot={selectedBot}
+        allBots={snap.bots}
+        localOrcaBots={snap.localOrcaBots}
+        knownWebhookBots={snap.knownWebhookBots}
+        setup={snap.setup}
+      />
     )
   }
 
@@ -111,7 +86,7 @@ export default function FeishuBotsPanel() {
         </Row>
       </Row>
 
-      {noticeBanner}
+      <NoticeBanner />
 
       {snap.bots.length === 0 ? (
         <EmptyState title={tr('No Feishu bots yet', '尚未添加飞书机器人')} icon="bot">

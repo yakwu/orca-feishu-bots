@@ -1,4 +1,5 @@
 // Transient `⚙` Data & Connection Tools subpage: connection service, history compact/prune/clear, backup/import.
+import { Subpage } from './subpage'
 import { resolveLanguage, tr } from '../i18n'
 import { Button, Callout, Card, Heading, KeyValue, read, Row, Select, set, Stack, Switch, Text, type KeyValueItem } from 'orca'
 import { isGroupRelayEnabled, resolveGroupRelayMaxRounds } from '../core/group-relay'
@@ -113,13 +114,13 @@ export function ToolsView(props: { snapshot: BridgeSnapshot }) {
   }
 
   return (
-    <Stack gap="sm">
+    <Subpage header={
       <Row justify="between" align="center" gap="xs">
         <Button size="xs" variant="ghost" disabled={busy} onPress={goBackToRoot}>{tr('← Back', '← 返回')}</Button>
         <Heading level={3}>{tr('Data and connections', '数据与连接工具')}</Heading>
         <Text size="xs" muted> </Text>
       </Row>
-
+    }>
       <Select
         label={tr('Language', '语言')}
         value={resolveLanguage(snapshot.settings.language)}
@@ -212,6 +213,6 @@ export function ToolsView(props: { snapshot: BridgeSnapshot }) {
       </Card>
 
       <BackupImportView bots={snapshot.bots} />
-    </Stack>
+    </Subpage>
   )
 }

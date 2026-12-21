@@ -668,6 +668,18 @@ describe('cards, message parsing, and context isolation', () => {
       const card = buildStageCard({ stage, botName, requestId: 'req_123', promptPreview: '任务', finalAnswer: '完成' })
       checkDetails(card, ['请求：`req_123`', '状态：' + status], stage === 'received' || stage === 'processing')
     }
+    const usageCard = buildStageCard({
+      stage: 'completed', botName, requestId: 'req_usage', promptPreview: '任务', finalAnswer: '完成',
+      replyUsage: { models: ['gemini-4-neon'], input: 100, output: 20, cacheRead: 25, cacheWrite: 0, estimatedUsd: 0, status: 'final' }
+    })
+    const usagePanel = ((usageCard.body as { elements: Array<{ elements?: Array<{ content: string }> }> }).elements.at(-1)!.elements![0].content)
+    assert.ok(usagePanel.includes('本轮主 Bot 模型：gemini-4-neon'))
+    assert.ok(usagePanel.includes('输入（不含缓存）100'))
+    assert.ok(usagePanel.includes('缓存读 25 · 写 0'))
+    assert.ok(usagePanel.includes('用户费用：未知（API 预估 0 USD）'))
+    const unknownCard = buildStageCard({ stage: 'failed', botName, requestId: 'req_unknown', promptPreview: '任务', replyUsage: null })
+    const unknownPanel = ((unknownCard.body as { elements: Array<{ elements?: Array<{ content: string }> }> }).elements.at(-1)!.elements![0].content)
+    assert.ok(unknownPanel.includes('本轮用量及费用：未知'))
     checkDetails(buildNotifyCard({ botName, notifyId: 'ntf_123', text: '通知' }), ['通知：`ntf_123`', '状态：NOTIFY'])
     checkDetails(buildLocalCommandCard({ botName, title: '帮助', markdown: '命令' }), ['本地命令', '0 Token'])
   })

@@ -10,11 +10,13 @@ import { buildBotScope, evaluateNotifyTarget, parseAllowedChatIds, permitsGroupM
 import { fingerprint, inlineKeys, sendNativeAttachments, uploadAttachments, type NotifyInput } from './attachments'
 import { formatRelayCardNote } from './group-relay'
 import type { BridgeStore } from './store'
+import type { ReplyUsage } from './reply-usage'
 import { errText } from './utils'
 
 export { errText } from './utils'
 
 export interface DeliveryEnv {
+  readReplyUsage?: (record: BridgeRequestRecord) => Promise<ReplyUsage | null | undefined>
   attachmentRoot?: string
   store: BridgeStore
   getBot: (botId: string) => BotProfile | undefined
@@ -285,6 +287,7 @@ export async function deliverTerminalCard(env: DeliveryEnv, staged: BridgeReques
   const card = buildRecordCard(
     staged, auth.bot,
     { stage: staged.stopped ? 'stopped' : outcome, progressHistory: staged.progressHistory, inlineKeys: images,
+      replyUsage: await env.readReplyUsage?.(staged),
       finalAnswer: staged.finalAnswer || (nativeId && !images?.length ? tr('Attachments sent.', '附件已发送。') : undefined), errorMessage: staged.errorMessage },
     effectiveOwnerDm
   )
@@ -332,10 +335,10 @@ export async function deliverLateResult(
   if (!client) return { ok: false, code: 'unavailable', message: tr('Request {0} timed out and {1} is offline; reconnect and retry.', '请求 {0} 已超时，{1} 已离线，请重连后重试。', requestId, auth.bot.name) }
 
   const effectiveOwnerDm = resolveEffectiveOwnerDm(existing, auth.bot, auth.ownerState)
-  const base = { stage: outcome, progressHistory: existing.progressHistory, finalAnswer: detail.finalAnswer, errorMessage: detail.errorMessage }
-
   lateDeliveries.add(requestId)
   try {
+    const replyUsage = await env.readReplyUsage?.({ ...existing, completedAt: env.now() })
+    const base = { stage: outcome, progressHistory: existing.progressHistory, finalAnswer: detail.finalAnswer, errorMessage: detail.errorMessage, replyUsage }
     const sent = await deliverCardPatchOrNew({
       env, client, record: existing, effectiveOwnerDm,
       canPatch: Boolean(existing.status !== 'posted' && existing.progressMessageId && (!effectiveOwnerDm || existing.ownerDm)),

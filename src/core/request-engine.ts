@@ -94,6 +94,7 @@ export interface RequestEngineEnv {
   serializeGuard: <T>(fn: () => Promise<T>) => Promise<T>
   emitSnapshot: () => void
   checkDecision?: (record: BridgeRequestRecord) => Promise<boolean>
+  readReplyUsage?: DeliveryEnv['readReplyUsage']
   onRequestSettled?: (requestId: string) => void
   onNotify?: (title: string, body: string) => void
   now: () => number
@@ -140,6 +141,7 @@ export class RequestEngine {
     return {
       attachmentRoot: this.env.attachmentRoot, store: this.env.store, getBot: (id) => this.env.store.getBot(id), getClient: this.env.getClient,
       emitSnapshot: this.env.emitSnapshot, now: this.env.now, log: this.env.log,
+      readReplyUsage: this.env.readReplyUsage,
       trackBackground: (t) => this.trackBackground(t), getPendingReaction: (id) => this.pendingReactions.get(id)
     }
   }

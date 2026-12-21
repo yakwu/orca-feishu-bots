@@ -1,6 +1,8 @@
 // Feishu Interactive Card (JSON 2.0) builders with UTF-8 size fitting (<= 28 KiB).
 import { tr } from '../i18n'
 import type { ProgressEntry } from '../types'
+import type { ReplyUsage } from '../core/reply-usage'
+import { formatTokenCount } from '../core/pricing'
 
 /** Safe ceiling below Feishu's 30 KiB card limit. */
 export const MAX_CARD_BYTES = 28 * 1024
@@ -128,6 +130,8 @@ export interface BuildStageCardParams {
   progressHistory?: readonly ProgressEntry[]
   inlineKeys?: string[]
   finalAnswer?: string
+  /** Omitted when sharing is off, null when the current turn could not be resolved. */
+  replyUsage?: ReplyUsage | null
   errorMessage?: string
   note?: string
   /** Set for group requests answered privately in Owner DM: adds source note + AppLink button. */
@@ -236,6 +240,22 @@ export function buildLocalCommandCard(params: {
   })
 }
 
+function replyUsageDetails(usage: ReplyUsage | null): string {
+  if (!usage) return tr('Turn usage and fee unavailable', '本轮用量及费用：未知')
+  const unknown = tr('Unknown', '未知')
+  const models = truncateRunes(usage.models.length ? usage.models.map(model => model || unknown).join(' / ') : unknown, 200)
+  const fee = usage.estimatedUsd === null ? unknown : tr(
+    'Unknown (API estimate: {0}{1} USD)', '未知（API 预估 {0}{1} USD）', Number(usage.estimatedUsd.toFixed(6)), usage.hasUnpricedModels ? '+' : '')
+  const completeness = usage.status === 'partial' ? tr('Some downstream calls may still be pending.', '部分下游调用可能仍在补算。') : undefined
+  return [
+    tr('Primary model this turn: {0}', '本轮主 Bot 模型：{0}', models),
+    tr('Recorded tokens · Uncached input {0} · Output {1}', '已记录 Token · 输入（不含缓存）{0} · 输出 {1}', formatTokenCount(usage.input), formatTokenCount(usage.output)),
+    tr('Cache read {0} · Write {1}', '缓存读 {0} · 写 {1}', formatTokenCount(usage.cacheRead), formatTokenCount(usage.cacheWrite)),
+    tr('User charge: {0}', '用户费用：{0}', fee),
+    ...(completeness ? [completeness] : [])
+  ].join('\n')
+}
+
 export function buildStageCard(input: BuildStageCardParams): Record<string, unknown> {
   const params = {
     ...input,
@@ -299,7 +319,8 @@ export function buildStageCard(input: BuildStageCardParams): Record<string, unkn
     if (params.source) {
       elements.push(...sourceElements(params.source))
     }
-    elements.push(detailsPanel(tr('Bot: {0}\nRequest: `{1}`\nStatus: {2}', '机器人：{0}\n请求：`{1}`\n状态：{2}', params.botName, params.requestId, meta.badge)))
+    const details = tr('Bot: {0}\nRequest: `{1}`\nStatus: {2}', '机器人：{0}\n请求：`{1}`\n状态：{2}', params.botName, params.requestId, meta.badge)
+    elements.push(detailsPanel(params.replyUsage === undefined ? details : details + '\n' + replyUsageDetails(params.replyUsage)))
     return {
       schema: '2.0',
       config: { wide_screen_mode: true, update_multi: true, summary },

@@ -17,6 +17,7 @@ import type {
   UsageNodeSummary
 } from '../types'
 import { discoverLocalOrcaBots } from './orca-bots'
+import { replyUsageFromAttribution, type ReplyUsage } from './reply-usage'
 import {
   addTokenCounts,
   emptyTokenCounts,
@@ -1339,6 +1340,11 @@ export class UsageTracker {
 
   async attributeRequest(target: UsageAttributionTarget): Promise<RequestUsageAttribution> {
     return this.runLimited(() => this.attributeRequestInternal(target))
+  }
+
+  async readReplyUsage(target: UsageAttributionTarget): Promise<ReplyUsage | undefined> {
+    const usage = await this.attributeRequest({ ...target, skipFallbackScan: false })
+    return usage.status === 'pending' ? undefined : replyUsageFromAttribution(usage)
   }
 
   /**

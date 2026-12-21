@@ -668,6 +668,25 @@ describe('cards, message parsing, and context isolation', () => {
       const card = buildStageCard({ stage, botName, requestId: 'req_123', promptPreview: '任务', finalAnswer: '完成' })
       checkDetails(card, ['请求：`req_123`', '状态：' + status], stage === 'received' || stage === 'processing')
     }
+    const usageCard = buildStageCard({
+      stage: 'completed', botName, requestId: 'req_usage', promptPreview: '任务', finalAnswer: '完成',
+      replyUsage: {
+        modelScopes: [
+          { scope: '主 Bot（Coder）', models: ['gemini-4-neon'] },
+          { scope: 'worker（Review）', models: ['claude-sonnet-4-5'] }
+        ],
+        input: 100, output: 20, cacheRead: 25, cacheWrite: 0, estimatedUsd: 0, status: 'final', estimateReason: 'complete'
+      }
+    })
+    const usagePanel = ((usageCard.body as { elements: Array<{ elements?: Array<{ content: string }> }> }).elements.at(-1)!.elements![0].content)
+    assert.ok(usagePanel.includes('按调用链模型：主 Bot（Coder）：gemini-4-neon'))
+    assert.ok(usagePanel.includes('worker（Review）：claude-sonnet-4-5'))
+    assert.ok(usagePanel.includes('输入（不含缓存）100'))
+    assert.ok(usagePanel.includes('缓存读 25 · 写 0'))
+    assert.ok(usagePanel.includes('用户费用未知 · API 预估：0 USD'))
+    const unknownCard = buildStageCard({ stage: 'failed', botName, requestId: 'req_unknown', promptPreview: '任务', replyUsage: null })
+    const unknownPanel = ((unknownCard.body as { elements: Array<{ elements?: Array<{ content: string }> }> }).elements.at(-1)!.elements![0].content)
+    assert.ok(unknownPanel.includes('本轮用量及费用：未知'))
     checkDetails(buildNotifyCard({ botName, notifyId: 'ntf_123', text: '通知' }), ['通知：`ntf_123`', '状态：NOTIFY'])
     checkDetails(buildLocalCommandCard({ botName, title: '帮助', markdown: '命令' }), ['本地命令', '0 Token'])
   })
@@ -680,7 +699,11 @@ describe('cards, message parsing, and context isolation', () => {
       requestId: 'req_big',
       promptPreview: 'test',
       finalAnswer: huge,
-      source: { chatId: 'oc_grp1', domain: 'https://open.larksuite.com' }
+      source: { chatId: 'oc_grp1', domain: 'https://open.larksuite.com' },
+      replyUsage: {
+        modelScopes: Array.from({ length: 20 }, (_, i) => ({ scope: 'worker-' + i, models: ['unknown-model-' + i] })),
+        input: null, output: null, cacheRead: null, cacheWrite: null, estimatedUsd: null, status: 'partial', estimateReason: 'incomplete'
+      }
     })
     assert.ok(jsonByteLength(card) <= MAX_CARD_BYTES)
     assert.ok(JSON.stringify(card).includes('回到来源群聊'))

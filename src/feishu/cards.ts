@@ -1,6 +1,8 @@
 // Feishu Interactive Card (JSON 2.0) builders with UTF-8 size fitting (<= 28 KiB).
 import { tr } from '../i18n'
 import type { ProgressEntry } from '../types'
+import type { ReplyUsage } from '../core/reply-usage'
+import { formatTokenCount } from '../core/pricing'
 
 /** Safe ceiling below Feishu's 30 KiB card limit. */
 export const MAX_CARD_BYTES = 28 * 1024
@@ -128,6 +130,8 @@ export interface BuildStageCardParams {
   progressHistory?: readonly ProgressEntry[]
   inlineKeys?: string[]
   finalAnswer?: string
+  /** Omitted when sharing is off, null when the current turn could not be resolved. */
+  replyUsage?: ReplyUsage | null
   errorMessage?: string
   note?: string
   /** Set for group requests answered privately in Owner DM: adds source note + AppLink button. */
@@ -236,6 +240,34 @@ export function buildLocalCommandCard(params: {
   })
 }
 
+function replyUsageDetails(usage: ReplyUsage | null): string {
+  if (!usage) return tr('Turn usage and fee unavailable', '本轮用量及费用：未知')
+  const unknown = tr('Unknown', '未知')
+  const models = truncateRunes(
+    usage.modelScopes.length
+      ? usage.modelScopes.map(entry => entry.scope + '：' + entry.models.join(' / ')).join('；')
+      : unknown,
+    300
+  )
+  const fee = usage.estimatedUsd === null
+    ? usage.estimateReason === 'unpriced'
+      ? tr('Unknown (model price unavailable)', '未知（模型无可用公开价目）')
+      : usage.estimateReason === 'incomplete'
+        ? tr('Unknown (attribution incomplete)', '未知（归因范围不完整）')
+        : tr('Unknown', '未知')
+    : tr('Unknown user charge · API estimate: {0} USD', '用户费用未知 · API 预估：{0} USD', Number(usage.estimatedUsd.toFixed(6)))
+  const completeness = usage.status === 'partial' || usage.estimateReason === 'incomplete'
+    ? tr('Some downstream calls may still be pending or unattributed.', '部分下游调用可能仍在补算或未归因。')
+    : undefined
+  return [
+    tr('Models by call chain: {0}', '按调用链模型：{0}', models),
+    tr('Recorded tokens · Uncached input {0} · Output {1}', '已记录 Token · 输入（不含缓存）{0} · 输出 {1}', usage.input === null ? unknown : formatTokenCount(usage.input), usage.output === null ? unknown : formatTokenCount(usage.output)),
+    tr('Cache read {0} · Write {1}', '缓存读 {0} · 写 {1}', usage.cacheRead === null ? unknown : formatTokenCount(usage.cacheRead), usage.cacheWrite === null ? unknown : formatTokenCount(usage.cacheWrite)),
+    tr('User charge: {0}', '用户费用：{0}', fee),
+    ...(completeness ? [completeness] : [])
+  ].join('\n')
+}
+
 export function buildStageCard(input: BuildStageCardParams): Record<string, unknown> {
   const params = {
     ...input,
@@ -299,7 +331,8 @@ export function buildStageCard(input: BuildStageCardParams): Record<string, unkn
     if (params.source) {
       elements.push(...sourceElements(params.source))
     }
-    elements.push(detailsPanel(tr('Bot: {0}\nRequest: `{1}`\nStatus: {2}', '机器人：{0}\n请求：`{1}`\n状态：{2}', params.botName, params.requestId, meta.badge)))
+    const details = tr('Bot: {0}\nRequest: `{1}`\nStatus: {2}', '机器人：{0}\n请求：`{1}`\n状态：{2}', params.botName, params.requestId, meta.badge)
+    elements.push(detailsPanel(params.replyUsage === undefined ? details : details + '\n' + replyUsageDetails(params.replyUsage)))
     return {
       schema: '2.0',
       config: { wide_screen_mode: true, update_multi: true, summary },

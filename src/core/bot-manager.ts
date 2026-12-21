@@ -16,6 +16,7 @@ import {
   type BotCoreFields,
   type BotProfile,
   type BridgeSnapshot,
+  type BridgeRequestRecord,
   type ConfigExportResult,
   type ConfigImportResult,
   type ConversationDetail,
@@ -142,6 +143,7 @@ export class BotManager {
       updateClientStatus: (id, status) => { const rt = this.runtimes.get(id); if (rt) rt.status = status },
       serializeGuard: (fn) => this.serializeGuard(fn), emitSnapshot: () => this.emitSnapshot(),
       checkDecision: opts.questions ? record => this.questions!.checkDecision(record) : undefined,
+      readReplyUsage: record => this.readReplyUsage(record),
       onRequestSettled: (requestId) => {
         const request = this.store.getRequest(requestId)
         if (request?.undispatchedQuestionKey) this.questions?.release(request)
@@ -598,6 +600,21 @@ export class BotManager {
   flushPendingDeliveries = (targetBotId?: string) => this.engine.flushPendingDeliveries(targetBotId)
 
   // --- Request Query, Usage Attribution & History Maintenance ---
+
+  private async readReplyUsage(record: BridgeRequestRecord) {
+    const enabled = () => !this.disposed && this.isUsageAttributionEnabled()
+    if (!enabled() || !this.usageTracker || typeof this.usageTracker.readReplyUsage !== 'function' || record.stopped || record.kind === 'notify') return undefined
+    const generation = this.usageGeneration
+    // A missing, locked or slow transcript must never prevent delivery.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const usage = await Promise.race([
+        this.usageTracker.readReplyUsage(record).catch(() => undefined),
+        new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), 750) })
+      ])
+      return enabled() && generation === this.usageGeneration ? usage ?? null : undefined
+    } finally { clearTimeout(timer) }
+  }
 
   private scheduleUsageAttribution(requestId: string): void {
     if (!this.usageTracker || this.disposed || !this.isUsageAttributionEnabled() || this.attributingIds.has(requestId)) return

@@ -22,7 +22,7 @@ import { parseAttachments, uploadAttachments } from './attachments'
 import { BotManager, type SecretStore } from './bot-manager'
 import { evaluateIncomingMessage, PAIRING_MAX_ATTEMPTS, PAIRING_TTL_MS, type GuardContext } from './guard'
 import type { ItemReader } from './needs-you'
-import { makeTokenCounts, PRICING_TABLE_VERSION } from './pricing'
+import { emptyTokenCounts, makeTokenCounts, PRICING_TABLE_VERSION } from './pricing'
 import {
   AUTOMATION_PROMPT,
   AUTOMATION_TRIGGER,
@@ -35,6 +35,8 @@ import {
 import { isLightweightTextMessage } from './request-engine'
 import { BoundedCollection, BridgeStore, STORAGE_KEYS, STORAGE_VALUE_BYTES, type KeyValueStorage } from './store'
 import { buildCacheFriendlyPayload, OrcaWebhookDispatcher, type BotDispatchPayload } from './webhook'
+import type { ReplyUsage } from './reply-usage'
+import { UsageTracker } from './usage-tracker'
 
 /** Mirrors Orca's zod `z.json()` IPC check: rejects any `undefined` property/element or non-finite number. */
 function assertStrictJsonValue(value: unknown): void {
@@ -230,6 +232,96 @@ test('group membership never grants DM, local command, unpaired, or mention-free
   assert.equal(check({ senderType: 'app' }), 'ignore')
   ctx.ownerState = {}
   assert.equal(check(), 'reply_only')
+})
+
+test('reply usage integration preserves status, scope, zero, unknown, failure, timeout and late-result semantics', async () => {
+  const storage = new MemoryStorage()
+  const store = new BridgeStore(storage)
+  const client = new MockFeishuClient('ou_bot')
+  let now = 1_000_000
+  const usageByStatus: Record<string, ReplyUsage> = {
+    completed: {
+      modelScopes: [{ scope: '主 Bot（WorkBot）', models: ['gemini-4-neon'] }],
+      input: 0, output: 0, cacheRead: 0, cacheWrite: 0, estimatedUsd: 0, status: 'final', estimateReason: 'complete'
+    },
+    failed: {
+      modelScopes: [{ scope: '主 Bot（WorkBot）', models: ['unknown-model'] }],
+      input: null, output: null, cacheRead: null, cacheWrite: null, estimatedUsd: null, status: 'final', estimateReason: 'unpriced', hasUnpricedModels: true
+    },
+    timeout: {
+      modelScopes: [{ scope: '主 Bot（WorkBot）', models: ['gemini-4-neon'] }],
+      input: null, output: null, cacheRead: null, cacheWrite: null, estimatedUsd: null, status: 'partial', estimateReason: 'incomplete'
+    }
+  }
+  let tracker: UsageTracker
+  tracker = {
+    clearCache: () => undefined,
+    attributeRequest: async (record: { status: string }) => {
+      const display = usageByStatus[record.status] ?? usageByStatus.timeout
+      const total = makeTokenCounts({
+        input: display.input ?? 0, output: display.output ?? 0,
+        cacheRead: display.cacheRead ?? 0, cacheWrite: display.cacheWrite ?? 0
+      })
+      return {
+        primary: total, downstream: emptyTokenCounts(), total,
+        byModel: display.modelScopes.flatMap(scope => scope.models.map(model => ({ model, tokens: total, costUsd: display.estimatedUsd, pricingStatus: display.hasUnpricedModels ? 'unpriced' : 'priced' }))),
+        nodes: display.modelScopes.map((scope, index) => ({ role: index === 0 ? 'primary' : 'worker', name: scope.scope, model: scope.models[0], models: scope.models, tokens: total, costUsd: display.estimatedUsd, pricingStatus: display.hasUnpricedModels ? 'unpriced' : 'priced' })),
+        costUsd: display.estimatedUsd, pricingVersion: PRICING_TABLE_VERSION, attributedAt: now, status: display.status,
+        ...(display.hasUnpricedModels ? { hasUnpricedModels: true, unpricedTokens: total.total } : {})
+      }
+    },
+    readReplyUsage: (record: { status: string }) => UsageTracker.prototype.readReplyUsage.call(tracker, record as never)
+  } as unknown as UsageTracker
+  const manager = new BotManager({
+    store, secrets: new MemorySecrets(),
+    dispatcher: { dispatch: async () => ({ accepted: true }) },
+    clientFactory: () => client,
+    usageTracker: tracker,
+    startupUsageRefreshDelayMs: 60_000,
+    getSettings: () => ({ ...DEFAULT_GLOBAL_SETTINGS, requestTimeoutSec: 5 }),
+    now: () => now
+  })
+  await manager.initialize()
+  const bot = await manager.createBot({ name: 'Demo', appId: 'cli_usage', appSecret: 'mock', targetBot: 'WorkBot', webhookUrl: 'https://hooks.local/mock' })
+  await store.saveOwnerState(bot.id, { ownerOpenId: 'ou_owner_1', ownerDmChatId: 'oc_dm_1' })
+  await manager.connectBot(bot.id)
+
+  const cardDetails = (card: Record<string, unknown>): string => {
+    const elements = (card.body as { elements: Array<{ elements?: Array<{ content: string }> }> }).elements
+    return elements.at(-1)?.elements?.[0]?.content ?? ''
+  }
+  const sendRequest = async (text: string) => {
+    const result = await manager.handleIncomingMessage(bot.id, makeMsg({ text }))
+    assert.ok(result.requestId)
+    return result.requestId!
+  }
+
+  const completedId = await sendRequest('完成')
+  await manager.handleBotComplete({ requestId: completedId, answer: 'ok' })
+  const completedCard = client.patches.at(-1)!.card
+  assert.ok(cardDetails(completedCard).includes('输入（不含缓存）0'))
+  assert.ok(cardDetails(completedCard).includes('用户费用未知 · API 预估：0 USD'))
+  assert.ok(cardDetails(completedCard).includes(completedId))
+  assert.ok(cardDetails(completedCard).includes('状态：DONE'))
+
+  const failedId = await sendRequest('失败')
+  await manager.handleBotFail({ requestId: failedId, error: 'failed' })
+  const failedDetails = cardDetails(client.patches.at(-1)!.card)
+  assert.ok(failedDetails.includes('unknown-model'))
+  assert.ok(failedDetails.includes('输入（不含缓存）未知'))
+  assert.ok(failedDetails.includes('模型无可用公开价目'))
+  assert.ok(failedDetails.includes('状态：FAILED'))
+
+  const timeoutId = await sendRequest('超时')
+  now += 40_000
+  assert.deepEqual(await manager.sweepTimeouts(), [timeoutId])
+  const late = await manager.handleBotComplete({ requestId: timeoutId, answer: 'late' })
+  assert.equal(late.ok, true)
+  const lateCard = client.sentCards.at(-1)?.card ?? client.patches.at(-1)!.card
+  const lateDetails = cardDetails(lateCard)
+  assert.ok(lateDetails.includes('归因范围不完整'))
+  assert.ok(lateDetails.includes('缓存读 未知 · 写 未知'))
+  assert.ok(lateDetails.includes(timeoutId))
 })
 
 beforeEach(() => setLanguage('zh-CN'))

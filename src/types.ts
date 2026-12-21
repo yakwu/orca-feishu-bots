@@ -155,6 +155,8 @@ export interface UsageNodeSummary {
   title?: string
   provider?: string
   model?: string
+  /** All models observed for this chain node. model remains the dominant model for compatibility. */
+  models?: string[]
   sessionId?: string
   tokens: TokenCounts
   costUsd: number | null

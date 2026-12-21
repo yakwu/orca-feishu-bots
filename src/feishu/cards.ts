@@ -243,14 +243,26 @@ export function buildLocalCommandCard(params: {
 function replyUsageDetails(usage: ReplyUsage | null): string {
   if (!usage) return tr('Turn usage and fee unavailable', '本轮用量及费用：未知')
   const unknown = tr('Unknown', '未知')
-  const models = truncateRunes(usage.models.length ? usage.models.map(model => model || unknown).join(' / ') : unknown, 200)
-  const fee = usage.estimatedUsd === null ? unknown : tr(
-    'Unknown (API estimate: {0}{1} USD)', '未知（API 预估 {0}{1} USD）', Number(usage.estimatedUsd.toFixed(6)), usage.hasUnpricedModels ? '+' : '')
-  const completeness = usage.status === 'partial' ? tr('Some downstream calls may still be pending.', '部分下游调用可能仍在补算。') : undefined
+  const models = truncateRunes(
+    usage.modelScopes.length
+      ? usage.modelScopes.map(entry => entry.scope + '：' + entry.models.join(' / ')).join('；')
+      : unknown,
+    300
+  )
+  const fee = usage.estimatedUsd === null
+    ? usage.estimateReason === 'unpriced'
+      ? tr('Unknown (model price unavailable)', '未知（模型无可用公开价目）')
+      : usage.estimateReason === 'incomplete'
+        ? tr('Unknown (attribution incomplete)', '未知（归因范围不完整）')
+        : tr('Unknown', '未知')
+    : tr('Unknown user charge · API estimate: {0} USD', '用户费用未知 · API 预估：{0} USD', Number(usage.estimatedUsd.toFixed(6)))
+  const completeness = usage.status === 'partial' || usage.estimateReason === 'incomplete'
+    ? tr('Some downstream calls may still be pending or unattributed.', '部分下游调用可能仍在补算或未归因。')
+    : undefined
   return [
-    tr('Primary model this turn: {0}', '本轮主 Bot 模型：{0}', models),
-    tr('Recorded tokens · Uncached input {0} · Output {1}', '已记录 Token · 输入（不含缓存）{0} · 输出 {1}', formatTokenCount(usage.input), formatTokenCount(usage.output)),
-    tr('Cache read {0} · Write {1}', '缓存读 {0} · 写 {1}', formatTokenCount(usage.cacheRead), formatTokenCount(usage.cacheWrite)),
+    tr('Models by call chain: {0}', '按调用链模型：{0}', models),
+    tr('Recorded tokens · Uncached input {0} · Output {1}', '已记录 Token · 输入（不含缓存）{0} · 输出 {1}', usage.input === null ? unknown : formatTokenCount(usage.input), usage.output === null ? unknown : formatTokenCount(usage.output)),
+    tr('Cache read {0} · Write {1}', '缓存读 {0} · 写 {1}', usage.cacheRead === null ? unknown : formatTokenCount(usage.cacheRead), usage.cacheWrite === null ? unknown : formatTokenCount(usage.cacheWrite)),
     tr('User charge: {0}', '用户费用：{0}', fee),
     ...(completeness ? [completeness] : [])
   ].join('\n')

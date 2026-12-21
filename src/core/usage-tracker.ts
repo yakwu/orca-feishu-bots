@@ -448,6 +448,7 @@ export async function parseClaudeSessionLog(
     defaultModel?: string
     fallbackTimeMs?: number
     includeSubagents?: boolean
+    timeWindow?: TurnAttributionWindow
   } = {}
 ): Promise<ParsedTurnResult> {
   let raw: string
@@ -526,6 +527,8 @@ export async function parseClaudeSessionLog(
     const obj = safeParseJsonLine(lines[i])
     if (!obj) continue
     const ts = parseTimestampMs(obj.timestamp)
+    if (options.timeWindow && (ts === null || ts < options.timeWindow.windowStartMs ||
+      (options.timeWindow.strictUpperBound ? ts >= options.timeWindow.windowEndMs : ts > options.timeWindow.windowEndMs))) continue
     if (ts) {
       if (!firstTs) firstTs = ts
       lastTs = Math.max(lastTs, ts)
@@ -565,22 +568,24 @@ export async function parseClaudeSessionLog(
 
       for (const fname of agentFiles) {
         const subPath = join(subDir, fname)
-        const parsed = await parseClaudeSessionLog(subPath, {
+        const win = computeTurnAttributionWindow({
+          turnStartMs,
+          turnEndMs,
+          hasPrevTurn,
+          nextTurnStartMs
+        })
+        const fullSubagent = await parseClaudeSessionLog(subPath, {
           defaultModel: options.defaultModel,
           includeSubagents: false
         })
+        if (fullSubagent.byModel.size === 0 || (fullSubagent.turnStartMs > 0 && !isTimestampInWindow(fullSubagent.turnStartMs, win))) continue
+        const parsed = await parseClaudeSessionLog(subPath, {
+          defaultModel: options.defaultModel,
+          includeSubagents: false,
+          timeWindow: win
+        })
         if (parsed.byModel.size === 0) continue
         // When slicing a single turn, attribute subagents strictly by creation time within the turn window.
-        if (marker && turnStartMs > 0) {
-          const subStart = parsed.turnStartMs
-          const win = computeTurnAttributionWindow({
-            turnStartMs,
-            turnEndMs,
-            hasPrevTurn,
-            nextTurnStartMs
-          })
-          if (subStart > 0 && !isTimestampInWindow(subStart, win)) continue
-        }
         const agentName = fname.replace(/\.jsonl$/, '')
         const meta = await readFile(join(subDir, `${agentName}.meta.json`), 'utf8')
           .then((t) => JSON.parse(t) as unknown)
@@ -1344,7 +1349,7 @@ export class UsageTracker {
 
   async readReplyUsage(target: UsageAttributionTarget): Promise<ReplyUsage | undefined> {
     const usage = await this.attributeRequest({ ...target, skipFallbackScan: false })
-    return usage.status === 'pending' ? undefined : replyUsageFromAttribution(usage)
+    return usage.status === 'pending' ? undefined : replyUsageFromAttribution(usage, { requestStatus: target.status })
   }
 
   /**
@@ -2356,6 +2361,7 @@ export class UsageTracker {
         ...(node.title ? { title: node.title } : {}),
         ...(node.provider ? { provider: node.provider } : {}),
         ...(dominantModel ? { model: dominantModel } : {}),
+        ...(node.byModel.size > 0 ? { models: Array.from(node.byModel.keys()).sort() } : {}),
         ...(node.sessionId ? { sessionId: node.sessionId } : {}),
         tokens,
         costUsd: nodeHasPriced ? Math.round(nodeCost * 1_000_000) / 1_000_000 : nodeHasUnpriced ? null : 0,
@@ -2375,7 +2381,7 @@ export class UsageTracker {
     const isTerminal = target.status === 'posted' || target.status === 'completed' || target.status === 'failed' || target.status === 'timeout'
     const settledAgeMs = isTerminal ? attributedAt - (target.postedAt ?? target.completedAt ?? target.createdAt) : 0
     const status: RequestUsageAttribution['status'] =
-      !isTerminal || hasActiveDownstream || unattributedCount > 0 || (rawNodes.length > 1 && settledAgeMs < 10 * 60_000)
+      !isTerminal || hasActiveDownstream || unattributedCount > 0 || rawNodes.length > this.maxNodes || (rawNodes.length > 1 && settledAgeMs < 10 * 60_000)
         ? 'partial'
         : 'final'
 

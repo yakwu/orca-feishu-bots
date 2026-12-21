@@ -593,11 +593,15 @@ describe('UsageTracker regression guards (cross-turn isolation, bounded fallback
     assert.equal(turn1.found, true)
     assert.equal(turn1.nextTurnStartMs, Date.parse('2026-12-09T02:00:20Z'))
     assert.deepEqual(turn1.subagentNodes.map((n) => n.name), ['agent-turn1'])
+    assert.equal(turn1.subagentNodes[0].byModel.get('claude-haiku-4-5')?.input, 300)
+    assert.equal(turn1.subagentNodes[0].byModel.get('claude-haiku-4-5')?.output, 50)
 
     assert.equal(turn2.found, true)
     assert.equal(turn2.hasPrevTurn, true)
     assert.equal(turn2.nextTurnStartMs, null)
     assert.deepEqual(turn2.subagentNodes.map((n) => n.name).sort(), ['agent-turn2', 'agent-turn2-boundary'])
+    assert.equal(turn2.subagentNodes.find((n) => n.name === 'agent-turn2')?.byModel.get('claude-haiku-4-5')?.input, 500)
+    assert.equal(turn2.subagentNodes.find((n) => n.name === 'agent-turn2-boundary')?.byModel.get('claude-haiku-4-5')?.input, 400)
   })
 
   test('prevents cross-turn worker and handoff bleed in shared sessions spaced <60s apart', async () => {

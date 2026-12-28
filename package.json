@@ -1,6 +1,6 @@
 {
   "name": "orca-feishu-bots",
-  "description": "Connect multiple Feishu or Lark bots to local Orca Bots over WebSocket.",
+  "description": "Multi-bot Feishu/Lark bridge and power-user companion for Orca with Needs you cards, controlled group relay, /BotName routing, and local token/USD cost attribution.",
   "version": "0.9.1",
   "private": true,
   "type": "module",

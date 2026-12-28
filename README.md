@@ -2,13 +2,28 @@
 
 **English** | [简体中文](./README.zh-CN.md)
 
-Connect multiple Feishu or Lark apps to local [Orca](https://github.com/stablyai/orca) Bots. Each app has its own persistent WebSocket, credentials, owner, group permissions and webhook routes. The plugin runs directly in Orca with no third-party runtime dependencies.
+Connect multiple Feishu or Lark apps to local [Orca](https://github.com/stablyai/orca) Bots. Each app has its own persistent WebSocket, credentials, owner, group permissions and webhook routes. Beyond message bridging, it adds Feishu `Needs you` decision cards, controlled group multi-bot relay, single-app `/<BotName>` routing, zero-token local commands, a fast lane, owner-DM group privacy, and local token/USD cost attribution. The plugin runs directly in Orca with no third-party runtime dependencies.
 
 <a href="https://yakwu.github.io/orca-feishu-bots/orca-feishu-bots-v2-en.mp4"><img src="./assets/demo-en.jpg" width="720" alt="Three bots in one Lark group help an imaging team retest a failed export before launch"></a>
 
 [Watch 15 Minutes to Launch (0:55)](https://yakwu.github.io/orca-feishu-bots/orca-feishu-bots-v2-en.mp4)
 
 In the Feishu Bots panel, open **⚙ Data and connections → Language**, or go to **Settings → Plugins → Feishu Bots → Language / 语言** to select Auto (Orca / System), English (`en`) and Simplified Chinese (`zh-CN`). The panel and new bot messages and cards follow this setting. New installations and settings without a language follow Orca. Before the panel opens, Auto uses the last known Orca language or the system language. Chinese locales use Simplified Chinese and all others use English. Explicit choices take precedence. Existing bots, secrets, pairings and routes carry over. Saved messages and previously created automation prompts keep their original text.
+
+## Why Orca Feishu Bots (vs. Orca's built-in Feishu/Lark connector)
+
+Orca now includes a built-in local Feishu/Lark connector that supports multiple bots (one Feishu/Lark app per Orca Bot, native `orca lark` CLI, mention-free thread follow-ups, and zero Webhook/MCP setup). If you only need standard messaging, the built-in connector is simpler.
+
+This plugin focuses on the workflows the built-in connector does not cover:
+
+1. **Answer Orca `Needs you` decision cards directly in Feishu** — polls `needs-you` Bot Items and pushes interactive Feishu cards (single-choice buttons, multi-question forms, free-text inputs), submits answers back to Orca, retires expired cards, and marks cards already handled in Orca. (Orca's built-in connector handles in-thread approvals and prompts; Bot Item `Needs you` card sync is currently Slack-only.)
+2. **Controlled group multi-bot relay (`to`, `msg`)** — explicit single-target handoffs between enabled bots in the same allowed group, bounded to 1–5 rounds (default 3) with anti-loop and anti-fanout guards, summary plus lazy `op="ctx"` context transfer, and visible relay chains on cards.
+3. **Single-app multi-bot routing (`/<BotName>`)** — route one Feishu/Lark app to multiple local Orca Bots instead of registering a separate Feishu app for every bot.
+4. **Zero-token local commands & fast lane (`fastWebhookUrl`)** — answer `/status`, `/bots`, `/cancel` and `/help` locally without model calls, and route simple greetings or read-only forward summaries to a cheaper fast webhook.
+5. **Local token usage & USD cost attribution (panel + reply cards)** — attributes main-bot, worker and cross-bot handoff usage across Claude Code, Codex and Antigravity, shown both in the plugin panel ledger and inside each Feishu reply card's collapsible details.
+6. **Group privacy (`owner-dm`) & portable JSON backups** — reply privately in the owner's DM with a jump-back link when mentioned in a group, lazy-load long quotes/forwards (`> 300` runes) via `op="ctx"`, and export/import versioned JSON configs (excluding App Secrets) across machines.
+
+> **Coexistence note:** Do not connect the same Feishu/Lark `App ID` in both Orca's built-in connector and this plugin at the same time. Concurrent persistent WebSockets compete for events or trigger duplicate replies.
 
 ## Install
 
@@ -124,7 +139,7 @@ Notifications with attachments are deduplicated by conversation, run ID, text an
 
 **Data and connections** exports and imports versioned JSON backups. Protect backups because they contain webhook URLs, owner bindings and group access rules. Imports merge by `appId` and retain local App Secrets. Backups exclude App Secrets. Unsaved forms survive navigation, with draft secrets held in worker memory only.
 
-Local token usage attribution is enabled by default. The plugin estimates USD costs from public API prices for primary bots and downstream agents, workers and handoffs. It checks usage 1.5 seconds after startup, after each request and when you click **Recalculate usage**. Turn off `enableUsageAttribution` in plugin settings or **Data and connections** to cancel startup and subsequent usage scans.
+Local token usage attribution is enabled by default. The plugin estimates USD costs from public API prices for primary bots and downstream agents, workers and handoffs, and surfaces them both in the panel ledger and inside each Feishu reply card's collapsible details (v0.9.1+). It checks usage 1.5 seconds after startup, after each request and when you click **Recalculate usage**. Turn off `enableUsageAttribution` in plugin settings or **Data and connections** to cancel startup and subsequent usage scans.
 
 | Read-only source | Purpose |
 | --- | --- |

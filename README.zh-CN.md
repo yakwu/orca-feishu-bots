@@ -2,7 +2,7 @@
 
 [English](./README.md) | **简体中文**
 
-原生多飞书/Lark 机器人桥接插件，将多个飞书自建机器人通过零依赖持久 WebSocket 长连接桥接到本机 [Orca](https://github.com/stablyai/orca) Bots。
+原生多飞书/Lark 机器人桥接插件，将多个飞书自建机器人通过零依赖持久 WebSocket 长连接桥接到本机 [Orca](https://github.com/stablyai/orca) Bots，并提供 `Needs you` 飞书决策卡、受控群聊多机器人接力、单应用 `/<BotName>` 路由、本地零 Token 指令、快通道、`owner-dm` 隐私回复与全链路 Token/USD 费用归因。
 
 <a href="https://yakwu.github.io/orca-feishu-bots/orca-feishu-bots-v3-zh-CN.mp4"><img src="./assets/demo-zh-CN.jpg" width="720" alt="影像团队在飞书群里与巡检、开发、测试三个机器人协作，复测原图导出"></a>
 
@@ -15,6 +15,21 @@
 ## 界面语言
 
 在飞书机器人面板的 **⚙ 数据与连接工具 → 语言** 或 **Settings → Plugins → Feishu Bots → Language / 语言** 中选择跟随 Orca / 系统（auto）、简体中文（zh-CN）或英文（en）。面板和之后生成的机器人提示、飞书卡片会随设置切换。新安装或旧配置缺少语言字段时默认跟随 Orca。打开面板前，插件优先使用上次记录的 Orca 语言，其次读取系统语言。中文环境使用简体中文，其他环境使用英文。手动选择的语言始终优先。已有机器人、密钥、配对和路由直接沿用。历史消息和已创建的 Automation 提示词保留原文。
+
+## 为什么选择本插件（与 Orca 官方飞书/Lark 连接器对比）
+
+Orca 官方现已内置本地飞书/Lark 连接器，支持为每个 Orca Bot 绑定独立应用（提供原生 `orca lark` CLI、话题内免 `@` 续聊，且无需配置 Webhook 或 MCP）。如果只需要日常基础收发消息，优先用官方连接器更省心；本插件则主打官方尚未覆盖的高阶能力：
+
+| 能力 | 本插件（`orca-feishu-bots`） | Orca 官方内置连接器 |
+| --- | --- | --- |
+| **飞书直接答 Orca `Needs you` 决策卡** | 主动轮询推送 `needs-you` Bot Item 交互卡（单选按钮、多题表单、自由文本），提交后推进 Item，支持过期失效与 Orca 端已处理同步标灰 | 仅支持对话内权限审批/提问；Bot Item `Needs you` 卡片同步目前仅接 Slack |
+| **受控群聊多机器人接力（`to`, `msg`）** | 显式单向转交同群已启用机器人，支持 1–5 轮上限（默认 3）、防自循环/防扇出、摘要 + `op="ctx"` 按需拉取全文，并在卡片展示接力链 | 仅依赖飞书原生 `@` 提及，无显式轮次上限与结构化交接摘要 |
+| **单飞书应用调度多 Orca Bot** | 支持 `/<BotName> <任务>` 在一个飞书应用内切换多个本机 Orca Bot，少建应用 | 严格 `1 App ID = 1 Orca Bot` |
+| **零 Token 本地指令与快通道** | `/status`、`/bots`、`/cancel`、`/help` 本地零模型消耗响应；可选 `fastWebhookUrl` 分流简单寒暄与只读转发摘要 | 消息均进入主 Bot 会话 |
+| **本地 Token 用量与 USD 费用归因** | 只读汇总主 Bot 与下游 Worker / 跨 Bot 编排消耗（Claude Code、Codex、Antigravity），面板账本与飞书回复卡「详情」内均可查看 | 未提供 |
+| **群聊隐私回复与配置备份迁移** | 支持 `owner-dm` 群 `@` 私聊回 Owner（附回群链接）、超 300 字符长引用/转发 `op="ctx"` 懒加载、不含密钥的 JSON 配置导出与按 `appId` 合并导入 | 未提供 `owner-dm` 模式与 JSON 导入导出 |
+
+> **共存提示**：请勿将同一个飞书/Lark `App ID` 同时接入 Orca 官方连接器和本插件，两个持久 WebSocket 同时在线会竞争事件或引发重复回复。
 
 ## 核心特性
 
@@ -33,7 +48,8 @@
   - 支持请求超时后迟到结果一次性 `new_message` 兜底，以及基于不透明 `conversation_key` 的主动推送（`feishu_bots_notify`，发送前实时重检 Owner 与群白名单）。
 - **与 `orca-lark-bot` 完全共存**：独立的插件 ID（`feishu-bots`）、命令前缀（`feishu-bots.*`）、MCP 服务名（`feishu-bots`）与工具名（`feishu_bots_*`）。
 - **配置备份 / 导入与草稿保留**：支持导出/导入版本化 JSON 配置（包含机器人元数据、Webhook 路由、Owner 绑定与群白名单，严格不包含 `App Secret`），按 `appId` 安全合并并保留本地密钥；切换 Orca 页面时自动保留未提交的表单草稿（`App Secret` 仅存于 Worker 内存，绝不写入磁盘存储）。
-- **本地全链路 Token 用量与费用归因（可选，v0.3.0 引入）**：自动按请求追踪主 Bot 与下游子 Agent / Worker / 跨 Bot 编排链路的 Token 消耗，结合官方公开 API 价目表估算 USD 参考费用并按天汇总；100% 本地只读计算，支持通过 `enableUsageAttribution` 一键关闭。
+- **飞书卡片直接回复 Orca `Needs you` 决策项（v0.8.0+）**：自动轮询并推送 `needs-you` Bot Item 为飞书交互卡（支持单选按钮、多题表单与自由文本输入），提交后自动推进对应 Item，并处理过期失效与 Orca 端已处理同步标灰。
+- **本地全链路 Token 用量与费用归因（可选，v0.3.0 引入；v0.9.1+ 支持回复卡内展示）**：自动按请求追踪主 Bot 与下游子 Agent / Worker / 跨 Bot 编排链路的 Token 消耗，结合官方公开 API 价目表估算 USD 参考费用并按天汇总；面板账本与每条飞书回复卡的折叠「详情」内均可查看（100% 本地只读计算，支持通过 `enableUsageAttribution` 一键关闭）。
 
 ---
 

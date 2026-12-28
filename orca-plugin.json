@@ -3,7 +3,7 @@
   "id": "feishu-bots",
   "name": "Feishu Bots",
   "version": "0.9.1",
-  "description": "Bridge multiple Feishu/Lark self-built bots over persistent WebSocket to your local Orca Bots, with optional local-only token usage and cost attribution.",
+  "description": "Multi-bot Feishu/Lark bridge and power-user companion for Orca: answer Needs you decision cards in Feishu, controlled group multi-bot relay, single-app /BotName routing, fast lane and zero-token commands, owner-DM group privacy, and local token/USD cost attribution.",
   "repository": "https://github.com/yakwu/orca-feishu-bots",
   "license": "MIT",
   "icon": "assets/icon.png",
